@@ -1,0 +1,30 @@
+{
+  "generated_at": "2026-12-05T23:19:44+08:00",
+  "purpose": "只读核实本机 PAT 可用性与发送账号；未创建/修改任何 GitHub 对象，未输出 Token",
+  "api_base_url": "https://api.github.com",
+  "auth_method": "token_file",
+  "token_file_recorded": "仅路径占位；文件内容从未写入任何交付物",
+  "target_configured": false,
+  "owner": null,
+  "repo": null,
+  "pr_number": null,
+  "probe": {
+    "token_present": true,
+    "http_status": 200,
+    "login": "CoderJackie",
+    "pat_kind": "classic",
+    "token_length": 40,
+    "note": "只读 GET /user；未创建或修改任何 GitHub 对象，未输出 Token",
+    "error": null
+  },
+  "scope_count": 21,
+  "scope_flags": {
+    "repo": true,
+    "admin_org": true,
+    "delete_repo": true,
+    "workflow": true
+  },
+  "excess_permissions_warning": true,
+  "github_comment_sent": false,
+  "dot_acked_at": null
+}

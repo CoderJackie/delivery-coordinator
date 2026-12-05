@@ -691,7 +691,7 @@ class Core:
         })
         return info
 
-    def doctor(self, executor: str | None = None) -> dict:
+    def doctor(self, executor: str | None = None, probe_github: bool = False) -> dict:
         names = [executor] if executor else sorted(self.cfg["executors"].keys())
         probes = [executors.probe(self.cfg, n) for n in names]
         n = self.cfg["notify"]
@@ -715,8 +715,10 @@ class Core:
                 "sender_login": gp.get("auth", {}).get("sender_login"),
                 "api_base_url": gp.get("api_base_url"),
                 "target_configured": bool(gp.get("owner") and gp.get("repo") and gp.get("pr_number")),
-                # doctor 不做任何网络/凭据探测，避免副作用；认证可用性由试发时确认。
+                # 默认不做任何网络/凭据探测；--probe-github 才发一次只读 GET /user。
                 "token_available": "not_probed_by_doctor",
+                "auth_probe": (ad.probe_auth()
+                               if probe_github and hasattr(ad, "probe_auth") else None),
             }
         return {
             "python": sys.version.split()[0],

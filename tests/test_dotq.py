@@ -548,5 +548,133 @@ class TestGithubNotify(Base):
         self.assertIn("不允许出现", err)
 
 
+OFFLINE_PAT = "ghp_OFFLINE_DUMMY_CREDENTIAL_MUST_NOT_LEAK"
+
+
+class TestTokenFileAuth(Base):
+    """token_file 认证：凭据只在内存、缺失只留待发送回执、只读核实不产生写操作。"""
+
+    def _auth_cfg(self, auth: dict, name: str = "cfg-tokenfile.json") -> str:
+        raw = json.loads(Path(self.cfg_path).read_text(encoding="utf-8"))
+        raw["notify"]["github_pr"]["auth"] = auth
+        p = self.root / name
+        p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        return str(p)
+
+    def _pat(self, content: str) -> str:
+        p = self.root / "offline.pat"
+        p.write_text(content, encoding="utf-8")
+        return str(p)
+
+    def _assert_no_secret_on_disk(self, secret: str, extra_files=()) -> None:
+        files = ([f for f in Path(self.state).rglob("*") if f.is_file()]
+                 if Path(self.state).exists() else [])
+        files += [Path(p) for p in extra_files]
+        for f in files:
+            self.assertNotIn(secret.encode("utf-8"), f.read_bytes(),
+                             "Token 泄漏到落盘文件：%s" % f.name)
+
+    @contextlib.contextmanager
+    def _using(self, cfg_path: str):
+        """临时换配置并移除 env 兜底，确保测的确实是 token_file。"""
+        old_cfg, old_tok = self.cfg_path, os.environ.get("DOTQ_GITHUB_TOKEN")
+        self.cfg_path = cfg_path
+        os.environ.pop("DOTQ_GITHUB_TOKEN", None)
+        try:
+            yield
+        finally:
+            self.cfg_path = old_cfg
+            if old_tok is not None:
+                os.environ["DOTQ_GITHUB_TOKEN"] = old_tok
+
+    def test_token_file_auth_sends_and_never_persists_token(self):
+        pat = self._pat("# offline test credential only\n" + OFFLINE_PAT + "\n")
+        cfg = self._auth_cfg({"method": "token_file", "token_file": pat})
+        with self._using(cfg):
+            tid, st = self.run_one("codebuddy", "ok")
+        self.assertEqual(st["task"]["state"], "succeeded")
+        self.assertIsNotNone(st["stages"]["github_comment_accepted_at"])
+        self.assertIsNone(st["stages"]["dot_acked_at"])
+        self.assertEqual(self.stats()["created_count"], 1)
+        body = self.stats()["comments"][0]["body"]
+        self.assertNotIn(OFFLINE_PAT, body)
+        self.assertNotIn("offline.pat", body)
+        self._assert_no_secret_on_disk(OFFLINE_PAT, [cfg])
+
+    def test_token_file_missing_defers_to_local_queue(self):
+        cfg = self._auth_cfg({"method": "token_file",
+                              "token_file": str(self.root / "does-not-exist.pat")})
+        with self._using(cfg):
+            tid, st = self.run_one("agy", "ok")
+        self.assertEqual(st["task"]["state"], "succeeded", "通知失败不得改变执行结果")
+        self.assertIsNotNone(st["receipt"], "本地回执必须先保存")
+        self.assertEqual(st["notification"]["state"], "pending")
+        self.assertEqual(st["notification"].get("last_error"), "github_auth_unavailable")
+        self.assertIsNone(st["stages"]["notify_sent_at"])
+        self.assertIsNone(st["stages"]["github_comment_accepted_at"])
+        self.assertEqual(self.stats()["post_count"], 0)
+
+    def test_config_requires_token_file_path(self):
+        cfg = self._auth_cfg({"method": "token_file"})
+        rc, _, err = self.call("doctor", "--json", cfg_path=cfg)
+        self.assertEqual(rc, 2)
+        self.assertIn("token_file", err)
+
+    def test_config_still_rejects_plaintext_token(self):
+        raw = json.loads(Path(self.cfg_path).read_text(encoding="utf-8"))
+        raw["notify"]["github_pr"]["auth"] = {
+            "method": "token_file", "token_file": "placeholder", "token": OFFLINE_PAT,
+        }
+        p = self.root / "bad.json"
+        p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        rc, _, err = self.call("doctor", "--json", cfg_path=str(p))
+        self.assertEqual(rc, 2)
+        self.assertIn("不允许出现", err)
+
+    def test_token_file_expands_env_var(self):
+        pat = self._pat(OFFLINE_PAT + "\n")
+        cfg = self._auth_cfg({"method": "token_file",
+                              "token_file": "$DOTQ_OFFLINE_PAT_FILE"})
+        os.environ["DOTQ_OFFLINE_PAT_FILE"] = pat
+        try:
+            r = self.jcall("doctor", "--probe-github", "--json", cfg_path=cfg)
+        finally:
+            os.environ.pop("DOTQ_OFFLINE_PAT_FILE", None)
+        self.assertTrue(r["notify"]["github_pr"]["auth_probe"]["token_present"])
+
+    def test_doctor_probe_github_is_readonly(self):
+        pat = self._pat(OFFLINE_PAT + "\n")
+        cfg = self._auth_cfg({"method": "token_file", "token_file": pat})
+        plain = self.jcall("doctor", "--json", cfg_path=cfg)
+        self.assertIsNone(plain["notify"]["github_pr"]["auth_probe"])
+        r = self.jcall("doctor", "--probe-github", "--json", cfg_path=cfg)
+        p = r["notify"]["github_pr"]["auth_probe"]
+        self.assertTrue(p["token_present"])
+        self.assertEqual(p["http_status"], 200)
+        self.assertEqual(p["login"], "dotq-bot")
+        self.assertEqual(p["pat_kind"], "classic")
+        self.assertIn("repo", p["scopes"])
+        self.assertEqual(p["token_length"], len(OFFLINE_PAT))
+        self.assertNotIn(OFFLINE_PAT, json.dumps(r, ensure_ascii=False))
+        self.assertEqual(self.stats()["post_count"], 0)
+        self.assertEqual(self.stats()["created_count"], 0)
+
+    def test_retry_with_token_file_finds_lost_comment_without_rerun(self):
+        pat = self._pat(OFFLINE_PAT + "\n")
+        cfg = self._auth_cfg({"method": "token_file", "token_file": pat})
+        self.set_mode("response_lost")
+        with self._using(cfg):
+            tid, st = self.run_one("codebuddy", "ok")
+        self.assertEqual(self.stats()["created_count"], 1, "GitHub 实际已写入评论")
+        self.assertIsNone(st["stages"]["github_comment_accepted_at"], "响应丢失不得臆造成功")
+        self.set_mode("normal")
+        with self._using(cfg):
+            self.jcall("retry-notify", "--json")
+            st2 = self.jcall("status", "--task-id", tid, "--json")
+        self.assertIsNotNone(st2["stages"]["github_comment_accepted_at"])
+        self.assertEqual(self.stats()["created_count"], 1, "补发不得产生第二条评论")
+        self.assertEqual(len(self.traces()), 1, "补发不得重跑 CLI")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -40,11 +40,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # 不打日志，避免污染测试输出
         pass
 
-    def _json(self, status: int, obj) -> None:
+    def _json(self, status: int, obj, extra_headers: dict | None = None) -> None:
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -77,7 +79,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authed():
             return self._bad_auth()
         if u.path == "/user":
-            return self._json(200, {"login": SENDER, "type": "User"})
+            return self._json(200, {"login": SENDER, "type": "User"},
+                              {"X-OAuth-Scopes": "repo, write:discussion"})
         m = COMMENT_PATH.match(u.path)
         if m:
             pr = int(m.group(3))

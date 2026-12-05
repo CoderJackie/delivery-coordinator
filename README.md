@@ -61,8 +61,9 @@ dotq --config cfg.json retry-notify --event-id <EVENT_ID> --json
 REM 显式登记「Dot 已收到」（必须是真实外部来源 + 凭据）
 dotq --config cfg.json ack --event-id <EVENT_ID> --source dot-reply --proof <Dot回执消息ID> --json
 
-REM 核本机 CLI 版本与非交互参数
+REM 核本机 CLI 版本、非交互参数与 GitHub 凭据（后者只读 GET /user）
 dotq --config cfg.json doctor --json
+dotq --config cfg.json doctor --probe-github --json
 ```
 
 `--task-id` 不填会自动生成；`--spec -` 从 stdin 读，`--spec-file` 从文件读。
@@ -115,10 +116,11 @@ agy --output-format json --print "请只回复 OK"     :: 也可
       "pr_number": 123,            // 固定私有 PR 编号
       "comment_prefix": "[DOT-JOB-RESULT v1]",
       "auth": {
-        "method": "git_credential", // gh_cli | git_credential | env | command
+        "method": "token_file",              // 推荐：token_file | gh_cli | git_credential | env | command
+        "token_file": "~/.ssh/.github_pat",  // 只填凭据文件路径，绝不是 Token 明文
         "env_var": "DOTQ_GITHUB_TOKEN",
         "git_remote": "https://github.com",
-        "sender_login": null       // 无法调用 /user 时显式填发送账号
+        "sender_login": null                // 无法调用 /user 时显式填发送账号
       },
       "precheck": true,
       "timeout": 15
@@ -139,14 +141,25 @@ agy --output-format json --print "请只回复 OK"     :: 也可
 
 ### GitHub 认证
 
-`auth.method` 四选一，都是为了**复用已有授权或最小权限凭据**，Token 只存在于内存里的 HTTP 头：
+`auth.method` 五选一，都是为了**复用已有授权或最小权限凭据**，Token 只存在于内存里的 HTTP 头：
 
+- `token_file`（本轮新增，推荐本机用法）：`auth.token_file` 只填**凭据文件的路径**（支持 `~` 与环境变量），工具读取第一行非空非注释内容。配置文件里没有 Token 本身，Token 不进任务、日志、评论、Git。
 - `gh_cli`：调用 `gh auth token -h <host>`，复用已登录的 GitHub CLI。
 - `git_credential`：调用 `git credential fill`，复用系统凭据管理器；已设 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=Never`，不弹登录窗、不自动登录。
 - `env`：从 `auth.env_var` 指定的环境变量读取（默认 `DOTQ_GITHUB_TOKEN`）。
 - `command`：运行配置里的命令，用其 stdout 作为凭据，便于接自有密钥管理。
 
-配置文件里出现 `token` / `secret` / `password` / `api_key` 等键会被**直接拒绝**。`owner` / `repo` / `pr_number` 任一为空时，适配器返回 `deferred_pending`，回执只留在本地队列，**不默认发到餐饮仓库、不发布 PR**。
+配置文件里出现 `token` / `secret` / `password` / `api_key` 等键会被**直接拒绝**；`method=token_file` 却没给 `token_file` 路径也会直接拒绝。`owner` / `repo` / `pr_number` 任一为空时，适配器返回 `deferred_pending`，回执只留在本地队列，**不默认发到餐饮仓库、不发布 PR**。
+
+只读核实凭据与发送账号（**只发一次 `GET /user`，不创建或修改任何 GitHub 对象、不输出 Token**）：
+
+```bat
+dotq --config cfg.json doctor --probe-github --json
+```
+
+返回 `notify.github_pr.auth_probe`：`token_present` / `http_status` / `login`（发送账号）/ `pat_kind` / `scopes` / `token_length`。这只是「能否发」的核实，**不是**「Dot 已收到」的证据。
+
+> 安全提醒：本机 `~/.ssh/.github_pat` 是**宽权限 classic PAT**（含 `repo`、`workflow`、`delete_repo`、`admin:org` 等）。能用，但远超发一条评论所需。建议换成只对该私有仓库有 `Issues: write` / `Pull requests: write` 的 fine-grained token，并把文件权限限制到当前用户；工具不会替你改凭据或权限。
 
 ## 完整链路与三阶段
 
@@ -247,13 +260,14 @@ dotq --config cfg.json test-comment ^
 
 ```bat
 py -3 tests\run_tests.py
+py -3 evidence\github_auth_probe.py    :: 真实 PAT 只读核实 GET /user
 REM 若当前终端尚未刷新用户 PATH，用 DOTQ_EXTRA_PATH 显式补上新装的 agy 目录
 set DOTQ_EXTRA_PATH=D:\AI\agy-cli
 py -3 evidence\real_cli_trial.py
 py -3 evidence\live_agy_dispatch.py
 ```
 
-- `evidence/test-results.txt`：**27 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
+- `evidence/test-results.txt`：**34 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
   - CodeBuddy 与 agy 各三种情形（成功 / 非零退出失败 / 额度阻塞），另含未登录、权限不足；
   - 同 worktree 互斥（轨迹无时间重叠）、不同 worktree 并行（轨迹重叠）；
   - `agy 1.5.25` 的 `--print=<prompt>` 附加式命令形状与「任务正文不写进日志」；
@@ -262,8 +276,12 @@ py -3 evidence\live_agy_dispatch.py
   - 四种终态都发评论、重复评论去重（含「别的账号发的同 event_id 不算本账号已发」）、网络断线补发、
     「响应丢失后查重找回评论 ID」、补发不重跑 CLI、未配置目标只留待发送回执；
   - `test-comment` dry-run 零请求、缺 PR/授权即拒绝、离线真发一条模拟回执并可去重；
-  - 配置文件里写 Token 会被拒绝。
+  - 配置文件里写 Token 会被拒绝；
+  - `token_file` 认证：凭据文件带注释行仍能读、Token 不落任何状态/配置/评论文件、缺失时只留待发送回执、
+    配置拒绝明文 Token 与缺路径、环境变量展开、`doctor --probe-github` 只读且零写操作、
+    响应丢失后用 `token_file` 补发找回评论且不重跑 CLI。
   测试用的是 `tests/fake_cli.py` 与 `tests/fake_github_server.py`（本地假 GitHub REST，仅复刻接口形状，不代表真实 GitHub）。
+- `evidence/github-auth-probe.json`：真实 PAT 的**只读**核实结果（发送账号、HTTP 200、PAT 类型、scope 数量与超权限告警）；不含 Token、不含本机绝对路径，`github_comment_sent: false`。
 - `evidence/test-comment-dry-run.json`：可指定测试 PR 的试发命令输出（dry-run，`sent: false`）。
 - `evidence/real-cli-trial.json`：两个官方 CLI 的真实试单记录（版本、参数、退出码、脱敏输出、空目录前后清单）。
 - `evidence/live-agy-dispatch.json`：**工具链路级**真实 agy 试单——由 dotq 自己组装 `--print=<prompt>` 并调用真实 CLI；结果 `succeeded`、退出码 0、版本 1.5.25、worktree 文件清单前后一致、日志中提示词已脱敏、通知按 `adapter=null` 停在 `pending`。
@@ -276,7 +294,8 @@ py -3 evidence\live_agy_dispatch.py
 | `agy` | 会话开始探测到 1.5.18，22:50 左右从 PATH 消失；使用方 22:55 重装到 `D:\AI\agy-cli` 并置于用户 PATH 首位后，以 `DOTQ_EXTRA_PATH` 显式补路径重测：**1.5.25 已登录且可用**。`--output-format json --mode plan --print=<prompt>`，退出码 0，返回 `status: SUCCESS` / `response: OK`；试单目录前后均为空。 |
 | agy 参数不兼容 | 旧写法 `agy --print --output-format json <prompt>` 在 1.5.25 上退出码 2（`--print` 吞掉 `--output-format`）。已把工具默认改为 `prompt_via=attached` 并加配置开关。 |
 | 工具链路级试单 | `evidence/live_agy_dispatch.py`：dotq 自己组装命令调用真实 `agy 1.5.25`，任务 `succeeded`、退出码 0、worktree 前后文件清单一致、日志中 `--print=<prompt-omitted>`、通知停在 `pending`（`adapter=null`）。 |
-| 真实 GitHub 评论 | **未发送**：没有明确指定的私有测试 PR 与授权。 |
+| GitHub 凭据只读核实 | `evidence/github-auth-probe.json`：`token_file` 指向本机 `~/.ssh/.github_pat`，`doctor --probe-github` 的 `GET /user` 返回 **200**、发送账号 **CoderJackie**、classic PAT（宽权限，建议收窄）。只读，未创建/修改任何 GitHub 对象，未输出 Token。 |
+| 真实 GitHub 评论 | **未发送**：仍没有明确指定的私有测试 PR 与授权。 |
 | Dot 唤醒 | **未验证**：事件触发器由使用方配置。 |
 
 真实试单只做连通性验证，未让 CLI 读取任何项目目录、未修改任何项目文件。未替使用方安装/恢复软件、未自动登录。
@@ -286,12 +305,14 @@ py -3 evidence\live_agy_dispatch.py
 要接通真实链路，请提供/配置：
 
 1. **监听位置**：私有仓库 `owner/repo` 与固定 PR 编号；把这两个值填进 `notify.github_pr.owner` / `repo` / `pr_number`。
-2. **发送账号**：一个对该 PR 有评论权限的账号（`sender_login`），并让 `auth.method` 能取到它的最小权限凭据（推荐只读/仅评论的 fine-grained token，或复用已登录的 `gh` / Git Credential Manager）。
+2. **发送账号**：已只读核实为 `CoderJackie`（本机 `~/.ssh/.github_pat`，`auth.method=token_file`，`GET /user` 200，见 `evidence/github-auth-probe.json`）。`sender_login` 可不填，工具会自动用 `/user` 解析。长期使用建议换成只对该 PR 有评论权限的 fine-grained token。
 3. **触发器**：在 GitHub 上按「评论作者 = 发送账号 + 首行 `[DOT-JOB-RESULT v1]`」配置事件触发，解析第二行 JSON，按 `event_id` 去重；核对 `status` 与 `commit_sha` 后再决定接续。**工具不代 Dot 确认收到**。
 4. **试发授权**：给出明确的私有测试 PR 编号和一句授权，然后跑一次 `test-comment --confirm-live-send --authorized-by ...`，用返回的事件 ID 与评论链接验证触发器是否真能唤醒 Dot。
 5. **登录态**：当前 `codebuddy` 是 401 未登录（工具不会自动登录，请自行用其正常登录方式处理）；`agy 1.5.25` 已验证可用。工具会按执行器分别判定阻塞，不把 401 写成成功。
 
 未接通前，工具保持 `adapter: null` 或空 `owner/repo/pr_number`，只维护本地待发送队列，Dot 用 `status --json` 定时读取即可。
+
+只读核实 `GET /search/issues?q=is:pr is:open author:CoderJackie` 只找到 2 个 2015/2016 年的公开仓库 PR，**没有可用的私有测试 PR**。工具不会自行创建仓库或 PR；必须明确指定一个私有测试 PR（`owner/repo` + 编号）并给出授权，才会真发一条模拟回执。
 
 ## 已知限制
 

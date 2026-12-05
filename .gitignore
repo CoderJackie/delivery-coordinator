@@ -7,3 +7,11 @@ __pycache__/
 *.sqlite3-shm
 cfg.json
 *.log
+
+# 本机凭据文件绝不入库；配置里只允许写它们的路径
+.github_pat
+*.pat
+*.pem
+*.ppk
+*.key
+*_token.txt

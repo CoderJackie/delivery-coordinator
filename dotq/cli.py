@@ -82,6 +82,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", help="核本机 CLI 版本与非交互参数、通知配置")
     d.add_argument("--executor")
+    d.add_argument("--probe-github", action="store_true",
+                    help="只读 GET /user 核实 GitHub 凭据与发送账号（不写任何对象、不输出 Token）")
     d.add_argument("--json", action="store_true")
 
     tc = sub.add_parser("test-comment", help="试发一条模拟回执评论（默认 dry-run，零网络请求）")
@@ -204,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
                     print("未发送（dry-run，无任何网络请求）。")
 
         elif args.command == "doctor":
-            res = core.doctor(args.executor)
+            res = core.doctor(args.executor, probe_github=args.probe_github)
             if args.json:
                 out(res, True)
             else:
@@ -221,6 +223,11 @@ def main(argv: list[str] | None = None) -> int:
                     print("GitHub PR：%s  owner=%s repo=%s pr=%s  auth=%s  sender=%s  已配置=%s" %
                           (g["target"], g["owner"], g["repo"], g["pr_number"],
                            g["auth_method"], g["sender_login"], g["target_configured"]))
+                    if g.get("auth_probe"):
+                        p = g["auth_probe"]
+                        print("凭据只读核实：Token=%s  GET /user=%s  发送账号=%s  PAT 类型=%s" %
+                              ("可用" if p.get("token_present") else "不可用",
+                               p.get("http_status"), p.get("login"), p.get("pat_kind")))
         return 0
     except (ValueError, OSError, RuntimeError) as e:
         print("错误：%s" % short_reason(str(e), 300), file=sys.stderr)

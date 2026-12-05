@@ -61,7 +61,9 @@ DEFAULT_CONFIG: dict = {
             "pr_number": None,
             "comment_prefix": "[DOT-JOB-RESULT v1]",
             "auth": {
-                "method": "git_credential",   # gh_cli | git_credential | env | command
+                # token_file 只填凭据文件的路径（支持 ~ 与环境变量），内容只在内存读取。
+                "method": "git_credential",   # token_file | gh_cli | git_credential | env | command
+                "token_file": None,
                 "gh_command": "gh",
                 "env_var": "DOTQ_GITHUB_TOKEN",
                 "command": None,
@@ -160,8 +162,13 @@ def load_config(path: str | None = None, state_dir: str | None = None) -> dict:
                     raise ConfigError(
                         "github_pr 配置里不允许出现 %s；请用 auth.method 复用已授权登录或环境变量" % k
                     )
-        if gp["auth"].get("method") not in {"gh_cli", "git_credential", "env", "command"}:
-            raise ConfigError("github_pr.auth.method 只支持 gh_cli / git_credential / env / command")
+        valid_methods = {"token_file", "gh_cli", "git_credential", "env", "command"}
+        if gp["auth"].get("method") not in valid_methods:
+            raise ConfigError("github_pr.auth.method 只支持 %s" % "/".join(sorted(valid_methods)))
+        if gp["auth"].get("method") == "token_file" and not gp["auth"].get("token_file"):
+            raise ConfigError(
+                "auth.method=token_file 需要 auth.token_file 指定凭据文件路径（不是 Token 明文）"
+            )
         # owner/repo/pr_number 允许为空：此时只保留待发送回执，不默认发到任何仓库。
         if gp.get("pr_number") is not None:
             try:

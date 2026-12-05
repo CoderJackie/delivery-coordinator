@@ -151,7 +151,8 @@ class GithubPrCommentAdapter(BaseAdapter):
     本适配器只负责发送端；Dot 的事件触发器不在本工具范围内。
 
     - owner/repo/PR 全部来自配置；未配置时不发到任何仓库。
-    - Token 只从已授权登录或环境变量/外部命令取得，绝不落任务、日志或 Git。
+    - Token 只从已授权登录、本机凭据文件、环境变量或外部命令取得，绝不落任务、日志或 Git；
+      token_file 配置里只有路径，没有 Token 本身。
     - 每次发送前先在同一 PR 扫同一发送账号的 event_id，避免响应丢失后重复评论。
     """
 
@@ -182,6 +183,19 @@ class GithubPrCommentAdapter(BaseAdapter):
         """复用已授权 GitHub 登录或最小权限凭据；返回空串表示当前不可用。"""
         method = self.auth.get("method", "git_credential")
         try:
+            if method == "token_file":
+                raw = self.auth.get("token_file")
+                if not raw:
+                    return ""
+                fp = Path(os.path.expandvars(str(raw))).expanduser()
+                if not fp.is_file():
+                    return ""
+                # 只取第一行非注释非空内容；Token 不写入任何配置、日志或 Git。
+                for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        return line
+                return ""
             if method == "env":
                 return (os.environ.get(str(self.auth.get("env_var") or "DOTQ_GITHUB_TOKEN")) or "").strip()
             if method == "command":
@@ -262,6 +276,40 @@ class GithubPrCommentAdapter(BaseAdapter):
             self._login = str(data["login"])
             return self._login
         return None
+
+    def probe_auth(self) -> dict:
+        """只读核实凭据：GET /user。绝不输出 Token，也不创建/修改任何 GitHub 对象。
+
+        这是「能否发」的核实，不是「Dot 已收到」的证据；后者只能由显式 ack 写入。
+        """
+        token = self._token()
+        if not token:
+            return {"token_present": False, "login": None, "http_status": None,
+                    "error": "github_auth_unavailable"}
+        req = urllib.request.Request(
+            self.base + "/user", headers=self._headers(token), method="GET"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                scopes = resp.headers.get("X-OAuth-Scopes")
+                raw = resp.read(65536).decode("utf-8", errors="replace")
+                data = json.loads(raw) if raw.strip() else {}
+                return {
+                    "token_present": True,
+                    "http_status": status,
+                    "login": data.get("login") if isinstance(data, dict) else None,
+                    "pat_kind": "classic" if scopes is not None else "fine_grained",
+                    "scopes": [s.strip() for s in (scopes or "").split(",") if s.strip()],
+                    "token_length": len(token),
+                    "note": "只读 GET /user；未创建或修改任何 GitHub 对象，未输出 Token",
+                }
+        except urllib.error.HTTPError as e:
+            return {"token_present": True, "login": None, "http_status": e.code,
+                    "error": "http_%s" % e.code}
+        except Exception as e:
+            return {"token_present": True, "login": None, "http_status": None,
+                    "error": short_reason(type(e).__name__, 80)}
 
     # ------------------------------------------------------------------ 评论体
     def build_comment(self, payload: dict) -> tuple[str, dict]:
