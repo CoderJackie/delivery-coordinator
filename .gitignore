@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.dotq/
+.dotq-state/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+cfg.json
+*.log

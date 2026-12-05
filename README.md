@@ -1,1 +1,301 @@
-# delivery-coordinator
+# dotq — Windows 本地 CLI 派单与完成通知工具
+
+一个只用 **Python 3 标准库 + SQLite** 的轻量命令行工具。Dot 派单，工具在独立 Git worktree 中调用**已安装**的官方 `codebuddy` / `agy` CLI，任务结束后先原子保存本地回执，再通过 **GitHub 私有 PR 评论**把机器可读结果送出去，Dot 由 GitHub 评论事件唤醒并核对结果。
+
+本轮范围只到**发送端**：Dot 的事件触发器、真实回调 URL 均不在本工具内，工具不假设、不查找、不伪造。
+
+## 边界（明确不做）
+
+- 不做界面、不做常驻服务、不做第二套 AI 编排器；`worker` 是一次性命令，领完当前排队任务就退出。
+- 不自动登录、不安装/恢复 CLI、不注入 `-y` / `--dangerously-skip-permissions` / `--permission-mode bypassPermissions`（配置里出现会直接报错）。
+- 不自动合并 main、不部署 TEST、不改测试数据、不 `git push` 项目代码；工具只跑只读 git 命令，唯一写操作是显式 `--create-worktree` 时的 `git worktree add`。
+- 不替 Dot 判断「已收到」：本地回执保存成功、GitHub 返回 201 都不能冒充 Dot 已收到。
+- 不在任务、日志、评论、配置文件、Git 里写 Token / 密码 / 环境变量 / 完整日志 / 任务正文 / 本机路径。
+
+## 安装
+
+要求：Windows + Python 3.10+（本机实测 3.13.14）+ Git 2.x。无第三方依赖。
+
+```bat
+REM 1) 取到本目录（独立 worktree / 独立分支）
+cd /d E:\Project\dot-dispatch-cli
+
+REM 2) 直接用脚本跑（零安装）
+py -3 dotq.py doctor --json
+
+REM 3) 可选：把 dotq.cmd 所在目录加入用户 PATH，之后可直接用 dotq
+setx PATH "%PATH%;E:\Project\dot-dispatch-cli"
+dotq doctor
+
+REM 4) 也可用模块方式
+py -3 -m dotq status --json
+```
+
+状态目录默认 `~/.dotq`，可用 `--state-dir` 或环境变量 `DOTQ_STATE_DIR` 覆盖；配置文件用 `--config` 或 `DOTQ_CONFIG` 指定。**代码里没有硬编码任何仓库、目录、分支或账号。**
+
+开发分支：`feat/dot-dispatch-cli`（`delivery-coordinator` 仓库），独立目录为 `E:\Project\dot-dispatch-cli` 这个 worktree；未修改餐饮项目代码，未合并、未部署。
+
+## 命令速查
+
+```bat
+REM 派单（只入队，不执行）
+dotq --config cfg.json submit ^
+  --task-id JOB-001 --executor codebuddy ^
+  --repo <仓库路径> --branch <目标分支> --base-sha <起点SHA> --worktree <worktree路径> ^
+  --spec-file task.md --delivery "{\"require_commit\":true,\"min_commits\":1}" ^
+  --timeout 1800 --json
+
+REM 执行当前排队任务（一次性；同 worktree 串行，不同 worktree 可并行）
+dotq --config cfg.json worker --max-parallel 2 --json
+
+REM Dot 定时读取（机器可读；含待发送队列与三阶段时间戳）
+dotq --config cfg.json status --json
+dotq --config cfg.json status --task-id JOB-001 --json
+
+REM 列表 / 取消 / 补发通知（补发绝不重跑 CLI）
+dotq --config cfg.json list --json
+dotq --config cfg.json cancel --task-id JOB-001 --reason "范围调整" --json
+dotq --config cfg.json retry-notify --json
+dotq --config cfg.json retry-notify --event-id <EVENT_ID> --json
+
+REM 显式登记「Dot 已收到」（必须是真实外部来源 + 凭据）
+dotq --config cfg.json ack --event-id <EVENT_ID> --source dot-reply --proof <Dot回执消息ID> --json
+
+REM 核本机 CLI 版本与非交互参数
+dotq --config cfg.json doctor --json
+```
+
+`--task-id` 不填会自动生成；`--spec -` 从 stdin 读，`--spec-file` 从文件读。
+`--delivery` 支持 `require_commit`、`min_commits`、`commit_message_contains`；`--require-commit` 是 `require_commit=true` 的快捷开关。
+
+### 实测到的 CLI 参数差异（重要）
+
+`agy 1.5.25` 把 `--print` 改成了「会吞掉紧跟的下一个参数当提示词」。原先的
+`agy --print --output-format json <prompt>` 会报
+`Error: --print took "--output-format" as its prompt`（退出码 2）。实测可用的写法：
+
+```bat
+agy --output-format json --print="请只回复 OK"     :: 推荐，工具默认
+agy --output-format json --print "请只回复 OK"     :: 也可
+```
+
+因此执行器新增 `prompt_via` 配置：`argv`（位置参数，codebuddy 用）、`attached`（`--print=<prompt>`，agy 1.5.25 用）、`stdin`。旧版 agy 若不支持附加式，把 `prompt_via` 改回 `argv` 并用 `doctor` + 一次试单确认。`build_argv` 在附加式下会保证 `--output-format` 排在 `--print=` 之前，日志里也会把提示词替换成 `<prompt-omitted>`。
+
+## 配置
+
+复制 `config.example.json` 为 `cfg.json` 后填写。关键段：
+
+```jsonc
+{
+  "executors": {
+    "codebuddy": {
+      "command": "codebuddy",
+      "print_flag": "-p",
+      "output_format_flag": "--output-format",
+      "output_format": "json",
+      "extra_args": ["--max-turns", "1", "--no-session-persistence"],
+      "prompt_via": "argv"
+    },
+    "agy": {
+      "command": "agy",
+      "print_flag": "--print",
+      "output_format_flag": "--output-format",
+      "output_format": "json",
+      "extra_args": [],
+      "prompt_via": "attached"   // 1.5.25 必须用 --print=<prompt>
+    }
+  },
+  "notify": {
+    "adapter": "github-pr-comment",
+    "auto_send": true,
+    "github_pr": {
+      "api_base_url": "https://api.github.com",
+      "owner": "<owner>",          // 由 Dot 明确提供
+      "repo": "<private-repo>",    // 由 Dot 明确提供
+      "pr_number": 123,            // 固定私有 PR 编号
+      "comment_prefix": "[DOT-JOB-RESULT v1]",
+      "auth": {
+        "method": "git_credential", // gh_cli | git_credential | env | command
+        "env_var": "DOTQ_GITHUB_TOKEN",
+        "git_remote": "https://github.com",
+        "sender_login": null       // 无法调用 /user 时显式填发送账号
+      },
+      "precheck": true,
+      "timeout": 15
+    }
+  }
+}
+```
+
+### 通知适配器
+
+| adapter | 行为 | 是否算「GitHub 已收到评论」 |
+|---|---|---|
+| `null` | 未配置已确认入口，**只留本地待发送队列**，`status --json` 供 Dot 轮询 | 否 |
+| `file` | 本地模拟端点，按 event_id 原子落盘 | 否（本地模拟，绝不写成 Dot 已收到） |
+| `http` | POST 到明确配置的 URL（需 `notify.http.url`，不猜测） | 否 |
+| `exec` | 回执 JSON 走 stdin 交给外部命令 | 否 |
+| `github-pr-comment` | 给固定私有 PR 发一条 `[DOT-JOB-RESULT v1]` 评论 | 是（仅指 GitHub 返回 201 / 查重命中） |
+
+### GitHub 认证
+
+`auth.method` 四选一，都是为了**复用已有授权或最小权限凭据**，Token 只存在于内存里的 HTTP 头：
+
+- `gh_cli`：调用 `gh auth token -h <host>`，复用已登录的 GitHub CLI。
+- `git_credential`：调用 `git credential fill`，复用系统凭据管理器；已设 `GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=Never`，不弹登录窗、不自动登录。
+- `env`：从 `auth.env_var` 指定的环境变量读取（默认 `DOTQ_GITHUB_TOKEN`）。
+- `command`：运行配置里的命令，用其 stdout 作为凭据，便于接自有密钥管理。
+
+配置文件里出现 `token` / `secret` / `password` / `api_key` 等键会被**直接拒绝**。`owner` / `repo` / `pr_number` 任一为空时，适配器返回 `deferred_pending`，回执只留在本地队列，**不默认发到餐饮仓库、不发布 PR**。
+
+## 完整链路与三阶段
+
+```
+CLI 停止执行
+  -> 判定状态（成功/失败/超时/取消/未登录/额度不足/权限不足/中断）
+  -> 原子写本地回执（SQLite 单事务 + receipts/<job_id>.json 临时文件 fsync+replace）
+  -> 发一条 PR 评论（POST /repos/O/R/issues/N/comments）
+  -> 记录 GitHub 评论 ID / 链接 / 发送账号
+  -> Dot 由 GitHub 评论事件唤醒并核对（本工具不参与、不代确认）
+```
+
+三个时间戳在 `status --task-id X --json` 里严格分开：
+
+| 字段 | 含义 |
+|---|---|
+| `local_receipt_saved_at` | 本地回执已保存（原子落盘完成） |
+| `github_comment_accepted_at` / `notify_sent_at` | GitHub 已收到评论（201 或查重命中既有评论） |
+| `dot_acked_at` | **Dot 已收到**，只能由 `ack --source <真实外部来源> --proof <凭据>` 写入 |
+
+`ack` 会拒绝 `local` / `test` / `mock` / `simulate` / `fake` / `file` 等来源，本地模拟成功无法冒充第三项。
+
+## 回执 JSON 示例
+
+`receipts/<job_id>.json`（也是通知负载，白名单字段）：
+
+```json
+{
+  "schema_version": 1,
+  "event_id": "9f1c0d5e-2a4b-5c6d-8e7f-0a1b2c3d4e5f",
+  "task_id": "JOB-001",
+  "executor": "codebuddy",
+  "branch": "feat/member-read",
+  "commit_sha": "3f9a1c2d5e6b7a8c9d0e1f2a3b4c5d6e7f8a9b0c",
+  "new_commits": 1,
+  "result": "succeeded",
+  "ended_at": "2026-12-05T22:40:11+08:00",
+  "reason": "delivery_verified"
+}
+```
+
+没有新增提交时 `commit_sha` 为 `null`、`new_commits` 为 0；**退出码为 0 但 `require_commit` 未满足时结果为 `failed` / `no_delivery_commit:*`，不会写成已交付**。回执不含任务正文、日志、Token、环境变量或本机路径（原因字段会做路径/凭据脱敏）。
+
+## PR 评论格式（机器可读）
+
+固定前缀一行，紧跟一行压缩 JSON：
+
+```
+[DOT-JOB-RESULT v1]
+{"branch":"feat/member-read","commit_sha":null,"ended_at":"2026-12-05T22:40:11+08:00","event_id":"9f1c...","executor":"agy","job_id":"JOB-002","reason":"quota_exceeded","schema_version":1,"status":"quota_exceeded"}
+```
+
+字段：`event_id`、`job_id`、`executor`、`status`、`branch`、`commit_sha`（无则 `null`）、`ended_at`、`reason`、`schema_version`。
+`status` 覆盖成功、失败、超时、取消、中断、未登录、额度不足、权限不足、执行器缺失——**所有终态都发**。
+不发原始日志、提示词、凭证、机器路径。试发评论额外带 `"test": true`。
+
+Dot 侧建议的触发条件：评论作者 = 发送账号、正文首行等于 `[DOT-JOB-RESULT v1]`、解析第二行 JSON、按 `event_id` 去重后核对 `status` / `commit_sha`。
+
+## 补发与去重
+
+- `event_id` 由 `uuid5("dotq/v1/execution_finished/<task_id>")` 确定性生成，同一任务恒定；`notifications.event_id` 是主键，重复收口不会产生第二条通知。
+- 每次 POST 之前（`precheck: true`），先 `GET` 同一 PR 的评论列表，筛**同一发送账号**且正文前缀匹配、`event_id` 相同的评论；命中就直接复用其评论 ID / 链接并标记发送成功，不再 POST。
+- 网络中断、5xx、或「GitHub 已写入但响应丢失」都记为 `failed`，不臆造评论 ID；`retry-notify` 补发时先查重再决定是否 POST。
+- 查重本身失败（如 GET 不通）时**不 POST**，避免制造重复评论；等下次补发。
+- `retry-notify` 只碰通知队列，**绝不重新执行代码任务**（测试里用 CLI 调用轨迹数验证）。
+
+## 试发命令（可指定测试 PR）
+
+```bat
+REM 默认 dry-run：只渲染评论正文，零网络请求，零副作用
+dotq --config cfg.json test-comment --pr 123 --owner <owner> --repo <private-repo> --json
+
+REM 真发一条模拟回执：必须同时给全以下四项，缺一即拒绝
+dotq --config cfg.json test-comment ^
+  --pr 123 --owner <owner> --repo <private-repo> ^
+  --confirm-live-send --authorized-by "Dot/<授权说明>" --json
+```
+
+真发会走与真实任务相同的链路（先本地原子回执，再发一条评论），返回 `event_id`、`github_comment_id`、`github_comment_url`、`github_sender`，`dot_acked_at` 恒为 `null`。
+工具**不会创建仓库或 PR**；没有明确指定的私有测试 PR 和授权时，一律停在离线验证。
+
+## 状态机
+
+| 类别 | 状态 |
+|---|---|
+| 非终态 | `queued`、`running` |
+| 终态 | `succeeded`、`failed`、`timeout`、`cancelled`、`interrupted` |
+| 阻塞态 | `not_logged_in`、`quota_exceeded`、`permission_denied`、`executor_missing` |
+
+- 同一个 worktree 用 `worktree_locks` 主键 + `BEGIN IMMEDIATE` 互斥；不同 worktree 可并行（`--max-parallel`）。
+- worker 有租约 + 心跳；启动先做中断恢复：租约过期的 `running` 收口为 `interrupted`，**不自动重跑**代码任务。
+- `cancel` 对排队/执行中的任务生效，执行中的会终止 CLI 进程树（Windows `taskkill /T /F`）。
+- CLI 失败不自动重跑；认证/额度/权限从输出分类（含「退出码 0 但报 401」这种情形）。
+
+## 验收证据
+
+全部在 `evidence/` 与 `tests/`，可复跑：
+
+```bat
+py -3 tests\run_tests.py
+REM 若当前终端尚未刷新用户 PATH，用 DOTQ_EXTRA_PATH 显式补上新装的 agy 目录
+set DOTQ_EXTRA_PATH=D:\AI\agy-cli
+py -3 evidence\real_cli_trial.py
+py -3 evidence\live_agy_dispatch.py
+```
+
+- `evidence/test-results.txt`：**27 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
+  - CodeBuddy 与 agy 各三种情形（成功 / 非零退出失败 / 额度阻塞），另含未登录、权限不足；
+  - 同 worktree 互斥（轨迹无时间重叠）、不同 worktree 并行（轨迹重叠）；
+  - `agy 1.5.25` 的 `--print=<prompt>` 附加式命令形状与「任务正文不写进日志」；
+  - 超时、`--require-commit` 交付核验、取消、进程中断恢复、非零退出不重跑；
+  - 评论体机器可读性、评论 ID/链接/发送账号、三阶段严格区分、模拟成功不能冒充 Dot 已收到；
+  - 四种终态都发评论、重复评论去重（含「别的账号发的同 event_id 不算本账号已发」）、网络断线补发、
+    「响应丢失后查重找回评论 ID」、补发不重跑 CLI、未配置目标只留待发送回执；
+  - `test-comment` dry-run 零请求、缺 PR/授权即拒绝、离线真发一条模拟回执并可去重；
+  - 配置文件里写 Token 会被拒绝。
+  测试用的是 `tests/fake_cli.py` 与 `tests/fake_github_server.py`（本地假 GitHub REST，仅复刻接口形状，不代表真实 GitHub）。
+- `evidence/test-comment-dry-run.json`：可指定测试 PR 的试发命令输出（dry-run，`sent: false`）。
+- `evidence/real-cli-trial.json`：两个官方 CLI 的真实试单记录（版本、参数、退出码、脱敏输出、空目录前后清单）。
+- `evidence/live-agy-dispatch.json`：**工具链路级**真实 agy 试单——由 dotq 自己组装 `--print=<prompt>` 并调用真实 CLI；结果 `succeeded`、退出码 0、版本 1.5.25、worktree 文件清单前后一致、日志中提示词已脱敏、通知按 `adapter=null` 停在 `pending`。
+
+### 真实试单结论（如实记录，未补造）
+
+| 项 | 结果 |
+|---|---|
+| `codebuddy` | 2.170.0，`-p --output-format json --tools "" --max-turns 1 --no-session-persistence`，空临时目录，退出码 **0**，但 stderr `401 Authentication required` → **未登录**（`blocked_state=not_logged_in`）。试单目录前后均为空，未读项目、未改文件。 |
+| `agy` | 会话开始探测到 1.5.18，22:50 左右从 PATH 消失；使用方 22:55 重装到 `D:\AI\agy-cli` 并置于用户 PATH 首位后，以 `DOTQ_EXTRA_PATH` 显式补路径重测：**1.5.25 已登录且可用**。`--output-format json --mode plan --print=<prompt>`，退出码 0，返回 `status: SUCCESS` / `response: OK`；试单目录前后均为空。 |
+| agy 参数不兼容 | 旧写法 `agy --print --output-format json <prompt>` 在 1.5.25 上退出码 2（`--print` 吞掉 `--output-format`）。已把工具默认改为 `prompt_via=attached` 并加配置开关。 |
+| 工具链路级试单 | `evidence/live_agy_dispatch.py`：dotq 自己组装命令调用真实 `agy 1.5.25`，任务 `succeeded`、退出码 0、worktree 前后文件清单一致、日志中 `--print=<prompt-omitted>`、通知停在 `pending`（`adapter=null`）。 |
+| 真实 GitHub 评论 | **未发送**：没有明确指定的私有测试 PR 与授权。 |
+| Dot 唤醒 | **未验证**：事件触发器由使用方配置。 |
+
+真实试单只做连通性验证，未让 CLI 读取任何项目目录、未修改任何项目文件。未替使用方安装/恢复软件、未自动登录。
+
+## Dot 需要做什么
+
+要接通真实链路，请提供/配置：
+
+1. **监听位置**：私有仓库 `owner/repo` 与固定 PR 编号；把这两个值填进 `notify.github_pr.owner` / `repo` / `pr_number`。
+2. **发送账号**：一个对该 PR 有评论权限的账号（`sender_login`），并让 `auth.method` 能取到它的最小权限凭据（推荐只读/仅评论的 fine-grained token，或复用已登录的 `gh` / Git Credential Manager）。
+3. **触发器**：在 GitHub 上按「评论作者 = 发送账号 + 首行 `[DOT-JOB-RESULT v1]`」配置事件触发，解析第二行 JSON，按 `event_id` 去重；核对 `status` 与 `commit_sha` 后再决定接续。**工具不代 Dot 确认收到**。
+4. **试发授权**：给出明确的私有测试 PR 编号和一句授权，然后跑一次 `test-comment --confirm-live-send --authorized-by ...`，用返回的事件 ID 与评论链接验证触发器是否真能唤醒 Dot。
+5. **登录态**：当前 `codebuddy` 是 401 未登录（工具不会自动登录，请自行用其正常登录方式处理）；`agy 1.5.25` 已验证可用。工具会按执行器分别判定阻塞，不把 401 写成成功。
+
+未接通前，工具保持 `adapter: null` 或空 `owner/repo/pr_number`，只维护本地待发送队列，Dot 用 `status --json` 定时读取即可。
+
+## 已知限制
+
+- 「Dot 已收到」只能在有真实外部确认时由 `ack` 写入；本工具没有能力、也不会去推断 Dot 是否被唤醒。
+- 阻塞分类基于 CLI 输出的关键词/HTTP 码，属于启发式；不同 CLI 版本措辞变化时可在 `executors.py` 的 `BLOCK_PATTERNS` 调整。
+- `github-pr-comment` 的查重会扫描 PR 评论（默认最多 10 页 × 100 条）；评论极多时需调大 `max_scan_pages`。
+- 工具不创建 worktree（除非显式 `--create-worktree`），由派单方提供隔离工作树；也不会自动合并或推送任务分支。

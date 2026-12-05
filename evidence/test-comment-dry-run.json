@@ -1,0 +1,23 @@
+{
+  "mode": "dry_run",
+  "sent": false,
+  "event_id": "587b32bb-655b-5c9d-ad46-f0382b1e1e54",
+  "job_id": "dotq-dryrun-example",
+  "target": "https://api.github.com/EXAMPLE_OWNER/EXAMPLE_PRIVATE_REPO#PR123",
+  "sender_configured": false,
+  "auth_method": "env",
+  "comment_body": "[DOT-JOB-RESULT v1]\n{\"branch\":\"(none)\",\"commit_sha\":null,\"ended_at\":\"2026-12-05T22:54:16+08:00\",\"event_id\":\"587b32bb-655b-5c9d-ad46-f0382b1e1e54\",\"executor\":\"simulated\",\"job_id\":\"dotq-dryrun-example\",\"reason\":\"simulated_test_receipt_no_cli_executed\",\"schema_version\":1,\"status\":\"succeeded\",\"test\":true}",
+  "machine": {
+    "schema_version": 1,
+    "event_id": "587b32bb-655b-5c9d-ad46-f0382b1e1e54",
+    "job_id": "dotq-dryrun-example",
+    "executor": "simulated",
+    "status": "succeeded",
+    "branch": "(none)",
+    "commit_sha": null,
+    "ended_at": "2026-12-05T22:54:16+08:00",
+    "reason": "simulated_test_receipt_no_cli_executed",
+    "test": true
+  },
+  "note": "dry-run 不发网络请求；真发需显式 PR/owner/repo + --confirm-live-send + --authorized-by"
+}

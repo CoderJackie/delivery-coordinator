@@ -1,0 +1,34 @@
+{
+  "trial_type": "tool_mediated_real_agy_dispatch",
+  "performed_at_local": "2026-12-05 23:05:25+0800",
+  "extra_path_used": "D:\\AI\\agy-cli",
+  "executor": "agy",
+  "prompt_via": "attached",
+  "safety": "--mode plan 只规划不落盘；全新临时 Git worktree；notify.adapter=null 不外发；无 -y/--dangerously-skip-permissions",
+  "project_dirs_read": false,
+  "project_files_modified": false,
+  "submit_rc": 0,
+  "worker_rc": 0,
+  "duration_sec": 12.01,
+  "task_state": "succeeded",
+  "cli_exit_code": 0,
+  "cli_version": "1.5.25",
+  "reason": "cli_completed",
+  "commit_sha": null,
+  "stages": {
+    "local_receipt_saved_at": "2026-12-05T23:05:25+08:00",
+    "execution_finished_at": "2026-12-05T23:05:25+08:00",
+    "notify_sent_at": null,
+    "github_comment_accepted_at": null,
+    "dot_acked_at": null
+  },
+  "notification_state": "pending",
+  "worktree_files_before": [
+    "README.md"
+  ],
+  "worktree_files_after": [
+    "README.md"
+  ],
+  "worktree_unchanged": true,
+  "log_head": "[dotq] task=LIVE-AGY-1 executor=agy argv=agy --output-format json --mode plan --print=<prompt-omitted>\n{\"conversation_id\":\"c165f601-d545-49f5-89a9-33fedbdbca9f\",\"status\":\"SUCCESS\",\"response\":\"OK\\n\",\"duration_seconds\":4.7608229,\"num_turns\":1,\"usage\":{\"input_tokens\":10568,\"output_tokens\":214,\"thinking_tokens\":212,\"cache_read_tokens\":0,\"total_tokens\":10782}}\n"
+}

@@ -1,0 +1,68 @@
+{
+  "_comment": "示例配置：不含任何真实目录、项目、账号或凭据。所有值都由派单方填写。agy 1.5.25 的 --print 会吞掉下一个参数，故用 prompt_via=attached（--print=<prompt>）；旧版 agy 可改回 argv。",
+  "state_dir": null,
+  "executors": {
+    "codebuddy": {
+      "command": "codebuddy",
+      "base_args": [],
+      "version_args": ["--version"],
+      "help_args": ["--help"],
+      "print_flag": "-p",
+      "output_format_flag": "--output-format",
+      "output_format": "json",
+      "extra_args": ["--max-turns", "1", "--no-session-persistence"],
+      "prompt_via": "argv"
+    },
+    "agy": {
+      "command": "agy",
+      "base_args": [],
+      "version_args": ["--version"],
+      "help_args": ["--help"],
+      "print_flag": "--print",
+      "output_format_flag": "--output-format",
+      "output_format": "json",
+      "extra_args": [],
+      "prompt_via": "attached"
+    }
+  },
+  "notify": {
+    "adapter": "null",
+    "auto_send": true,
+    "http": {
+      "url": null,
+      "method": "POST",
+      "headers": {},
+      "timeout": 10,
+      "trust_ack_header": false
+    },
+    "file": { "outbox_dir": null },
+    "exec": { "command": null, "args": [] },
+    "github_pr": {
+      "api_base_url": "https://api.github.com",
+      "owner": null,
+      "repo": null,
+      "pr_number": null,
+      "comment_prefix": "[DOT-JOB-RESULT v1]",
+      "auth": {
+        "method": "git_credential",
+        "gh_command": "gh",
+        "env_var": "DOTQ_GITHUB_TOKEN",
+        "command": null,
+        "command_args": [],
+        "git_remote": "https://github.com",
+        "sender_login": null
+      },
+      "timeout": 15,
+      "per_page": 100,
+      "max_scan_pages": 10,
+      "precheck": true
+    }
+  },
+  "limits": {
+    "heartbeat_sec": 15,
+    "lease_grace_sec": 120,
+    "max_log_bytes": 262144,
+    "default_timeout_sec": 1800,
+    "git_timeout_sec": 30
+  }
+}

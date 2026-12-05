@@ -1,0 +1,36 @@
+test_agy_attached_prompt_shape_and_no_log_leak (test_dotq.TestExecution.test_agy_attached_prompt_shape_and_no_log_leak) ... ok
+test_attached_prompt_not_written_to_log (test_dotq.TestExecution.test_attached_prompt_not_written_to_log) ... ok
+test_blocked_states_not_logged_in_and_permission (test_dotq.TestExecution.test_blocked_states_not_logged_in_and_permission) ... ok
+test_cancel_queued (test_dotq.TestExecution.test_cancel_queued) ... ok
+test_delivery_requires_real_commit (test_dotq.TestExecution.test_delivery_requires_real_commit) ... ok
+test_different_worktrees_parallel (test_dotq.TestExecution.test_different_worktrees_parallel) ... ok
+test_interrupt_recovery (test_dotq.TestExecution.test_interrupt_recovery) ... ok
+test_nonzero_exit_no_auto_rerun (test_dotq.TestExecution.test_nonzero_exit_no_auto_rerun) ... ok
+test_receipt_and_comment_whitelist (test_dotq.TestExecution.test_receipt_and_comment_whitelist) ... ok
+test_same_worktree_mutex (test_dotq.TestExecution.test_same_worktree_mutex) ... ok
+test_status_json_polling (test_dotq.TestExecution.test_status_json_polling) ... ok
+test_timeout (test_dotq.TestExecution.test_timeout) ... ok
+test_two_executors_success_failure_quota (test_dotq.TestExecution.test_two_executors_success_failure_quota) ... ok
+test_all_terminal_states_send_comment (test_dotq.TestGithubNotify.test_all_terminal_states_send_comment) ... ok
+test_comment_body_machine_readable (test_dotq.TestGithubNotify.test_comment_body_machine_readable) ... ok
+test_comment_id_url_and_three_stages (test_dotq.TestGithubNotify.test_comment_id_url_and_three_stages) ... ok
+test_config_rejects_token_in_file (test_dotq.TestGithubNotify.test_config_rejects_token_in_file) ... ok
+test_dedupe_ignores_other_sender (test_dotq.TestGithubNotify.test_dedupe_ignores_other_sender)
+同一 event_id 但别的账号评论，不算本发送账号已发，应正常发一条。 ... ok
+test_duplicate_comment_dedupe_by_event_id_and_sender (test_dotq.TestGithubNotify.test_duplicate_comment_dedupe_by_event_id_and_sender) ... ok
+test_local_file_adapter_simulated_success_not_dot_acked (test_dotq.TestGithubNotify.test_local_file_adapter_simulated_success_not_dot_acked) ... ok
+test_network_outage_resend_without_cli_rerun (test_dotq.TestGithubNotify.test_network_outage_resend_without_cli_rerun) ... ok
+test_response_lost_then_precheck_recovers_comment_id (test_dotq.TestGithubNotify.test_response_lost_then_precheck_recovers_comment_id) ... ok
+test_simulated_success_cannot_be_acked_as_dot (test_dotq.TestGithubNotify.test_simulated_success_cannot_be_acked_as_dot) ... ok
+test_test_comment_dry_run_no_network (test_dotq.TestGithubNotify.test_test_comment_dry_run_no_network) ... ok
+test_test_comment_live_one_offline_receipt (test_dotq.TestGithubNotify.test_test_comment_live_one_offline_receipt) ... ok
+test_test_comment_live_requires_explicit_pr_and_authorization (test_dotq.TestGithubNotify.test_test_comment_live_requires_explicit_pr_and_authorization) ... ok
+test_unconfigured_target_keeps_local_receipt_only (test_dotq.TestGithubNotify.test_unconfigured_target_keeps_local_receipt_only) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 51.851s
+
+OK
+
+=== 汇总 ===
+运行用例: 27  成功: 27  失败: 0  错误: 0  跳过: 0

@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""dotq 离线验收测试套件（假 CLI + 本地假 GitHub API + 本地模拟通知端）。
+
+运行：python tests/run_tests.py
+所有路径都在临时目录，不读取也不修改任何真实项目代码。
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from dotq.cli import main  # noqa: E402
+from dotq.config import load_config  # noqa: E402
+from dotq.core import Core  # noqa: E402
+from dotq.util import event_id_for, now  # noqa: E402
+
+FAKE_CLI = ROOT / "tests" / "fake_cli.py"
+FAKE_GH = ROOT / "tests" / "fake_github_server.py"
+PREFIX = "[DOT-JOB-RESULT v1]"
+
+
+def sh(args: list[str], cwd: str | None = None) -> str:
+    p = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise RuntimeError("cmd failed %s: %s" % (args, p.stderr))
+    return (p.stdout or "").strip()
+
+
+def make_repo(root: Path, n_worktrees: int = 3):
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    sh(["git", "init", "-q"], str(repo))
+    sh(["git", "-C", str(repo), "config", "user.name", "dotq-test"])
+    sh(["git", "-C", str(repo), "config", "user.email", "dotq-test@example.invalid"])
+    (repo / "README.md").write_text("init\n", encoding="utf-8")
+    sh(["git", "-C", str(repo), "add", "."])
+    sh(["git", "-C", str(repo), "commit", "-q", "-m", "init"])
+    sha = sh(["git", "-C", str(repo), "rev-parse", "HEAD"])
+    wts = []
+    for i in range(n_worktrees):
+        wt = root / ("wt%d" % i)
+        sh(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt), sha])
+        wts.append(wt)
+    return repo, sha, wts
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.port_file = Path(cls._tmp.name) / "gh.port"
+        cls.gh_proc = subprocess.Popen(
+            [sys.executable, str(FAKE_GH), str(cls.port_file)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        for _ in range(100):
+            if cls.port_file.exists() and cls.port_file.read_text(encoding="utf-8").strip():
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("假 GitHub 服务未启动")
+        cls.base = "http://127.0.0.1:" + cls.port_file.read_text(encoding="utf-8").strip()
+        os.environ["DOTQ_GITHUB_TOKEN"] = "offline-fake-token-not-a-real-credential"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.gh_proc.terminate()
+        try:
+            cls.gh_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            cls.gh_proc.kill()
+        cls._tmp.cleanup()
+        os.environ.pop("DOTQ_GITHUB_TOKEN", None)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state = str(self.root / "state")
+        self.trace_dir = str(self.root / "trace")
+        Path(self.trace_dir).mkdir(parents=True, exist_ok=True)
+        self.repo, self.sha, self.wts = make_repo(self.root, 3)
+        os.environ["DOTQ_FAKE_TRACE_DIR"] = self.trace_dir
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        os.environ.pop("DOTQ_FAKE_SLEEP", None)
+        os.environ.pop("DOTQ_FAKE_MODE_MAP", None)
+        self.reset_server()
+        self.cfg_path = self.write_config()
+
+    def tearDown(self):
+        for k in ("DOTQ_FAKE_MODE", "DOTQ_FAKE_SLEEP", "DOTQ_FAKE_MODE_MAP", "DOTQ_FAKE_TRACE_DIR"):
+            os.environ.pop(k, None)
+        self.tmp.cleanup()
+
+    # ------------------------------------------------------------ 服务控制
+    def _post(self, path: str, obj: dict | None = None):
+        data = json.dumps(obj or {}).encode("utf-8")
+        req = urllib.request.Request(self.base + path, data=data,
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def reset_server(self):
+        return self._post("/reset")
+
+    def set_mode(self, mode: str):
+        return self._post("/control", {"mode": mode})
+
+    def stats(self) -> dict:
+        with urllib.request.urlopen(self.base + "/stats", timeout=5) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def seed_comment(self, body: str, pr: int = 1, login: str = "dotq-bot"):
+        return self._post("/seed", {"body": body, "pr": pr, "login": login})
+
+    # ------------------------------------------------------------ 配置 / 调用
+    def write_config(self, *, adapter: str = "github-pr-comment", target: bool = True,
+                     precheck: bool = True, name: str = "cfg.json") -> str:
+        ex = {}
+        for nm, flag in (("codebuddy", "-p"), ("agy", "--print")):
+            ex[nm] = {
+                "command": sys.executable,
+                "base_args": [str(FAKE_CLI), "--fake-executor", nm],
+                "version_args": ["--version"],
+                "help_args": ["--help"],
+                "print_flag": flag,
+                "output_format_flag": "--output-format",
+                "output_format": "json",
+                "extra_args": ["--max-turns", "1"],
+                # 真实 agy 1.5.25 用 --print=<prompt> 附加式；离线测试同形状覆盖。
+                "prompt_via": "attached" if nm == "agy" else "argv",
+            }
+        gp = {
+            "api_base_url": self.base,
+            "owner": "offline-owner" if target else None,
+            "repo": "offline-private-repo" if target else None,
+            "pr_number": 1 if target else None,
+            "comment_prefix": PREFIX,
+            "auth": {"method": "env", "env_var": "DOTQ_GITHUB_TOKEN", "sender_login": None},
+            "timeout": 10, "per_page": 100, "max_scan_pages": 5, "precheck": precheck,
+        }
+        cfg = {
+            "state_dir": None,
+            "executors": ex,
+            "notify": {"adapter": adapter, "auto_send": True, "github_pr": gp},
+            "limits": {"heartbeat_sec": 1, "lease_grace_sec": 5, "max_log_bytes": 262144,
+                       "default_timeout_sec": 30, "git_timeout_sec": 15},
+        }
+        p = self.root / name
+        p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        return str(p)
+
+    def call(self, *args, cfg_path: str | None = None, state: str | None = None):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(["--config", cfg_path or self.cfg_path,
+                       "--state-dir", state or self.state] + [str(a) for a in args])
+        return rc, out.getvalue(), err.getvalue()
+
+    def jcall(self, *args, **kw):
+        rc, out, err = self.call(*args, **kw)
+        if rc != 0:
+            raise AssertionError("命令失败 rc=%s args=%s err=%s out=%s" % (rc, args, err, out))
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError as e:
+            raise AssertionError("输出不是 JSON：%s / %s" % (out, e)) from e
+
+    def submit(self, tid: str, executor: str = "codebuddy", wt: int = 0, extra=()):
+        return self.jcall(
+            "submit", "--task-id", tid, "--executor", executor,
+            "--repo", str(self.repo), "--branch", "feat/dotq-test",
+            "--base-sha", self.sha, "--worktree", str(self.wts[wt]),
+            "--spec", "SECRET_SPEC_MARKER ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 C:\\private\\path",
+            *extra, "--json",
+        )
+
+    def run_one(self, executor: str = "codebuddy", mode: str = "ok", wt: int = 0, extra=()):
+        os.environ["DOTQ_FAKE_MODE"] = mode
+        tid = "t-" + uuid.uuid4().hex[:8]
+        self.submit(tid, executor, wt, extra)
+        self.jcall("worker", "--once", "--quiet", "--json")
+        return tid, self.jcall("status", "--task-id", tid, "--json")
+
+    def traces(self) -> list[dict]:
+        p = Path(self.trace_dir)
+        return [json.loads(f.read_text(encoding="utf-8")) for f in p.glob("*.json")] if p.exists() else []
+
+
+class TestExecution(Base):
+    """两个执行器 × 成功/失败/额度阻塞、互斥、并行、超时、交付核验、恢复、取消。"""
+
+    def test_two_executors_success_failure_quota(self):
+        for ex in ("codebuddy", "agy"):
+            for mode, expected in (("ok", "succeeded"), ("fail", "failed"), ("quota", "quota_exceeded")):
+                with self.subTest(executor=ex, mode=mode):
+                    self.reset_server()
+                    tid, st = self.run_one(ex, mode)
+                    self.assertEqual(st["task"]["state"], expected, st["task"])
+                    self.assertEqual(st["receipt"]["executor"], ex)
+                    self.assertIsNotNone(st["stages"]["local_receipt_saved_at"])
+                    self.assertEqual(st["stages"]["dot_acked_at"], None)
+        self.assertEqual(len(self.traces()), 6)
+
+    def test_blocked_states_not_logged_in_and_permission(self):
+        for mode, expected in (("not_logged_in", "not_logged_in"), ("permission", "permission_denied")):
+            with self.subTest(mode=mode):
+                _, st = self.run_one("agy", mode)
+                self.assertEqual(st["task"]["state"], expected)
+
+    def test_same_worktree_mutex(self):
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        os.environ["DOTQ_FAKE_SLEEP"] = "0.5"
+        t1, t2 = "mutex-a", "mutex-b"
+        self.submit(t1, "codebuddy", 0)
+        self.submit(t2, "agy", 0)
+        res = self.jcall("worker", "--max-parallel", "2", "--quiet", "--json")
+        self.assertEqual(sorted(res["claimed"]), [t1, t2])
+        tr = self.traces()
+        self.assertEqual(len(tr), 2)
+        tr.sort(key=lambda x: x["start"])
+        self.assertGreaterEqual(tr[1]["start"], tr[0]["end"] - 0.05, "同一 worktree 出现时间重叠")
+        for t in (t1, t2):
+            self.assertEqual(self.jcall("status", "--task-id", t, "--json")["task"]["state"], "succeeded")
+
+    def test_different_worktrees_parallel(self):
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        os.environ["DOTQ_FAKE_SLEEP"] = "0.8"
+        self.submit("par-a", "codebuddy", 0)
+        self.submit("par-b", "agy", 1)
+        res = self.jcall("worker", "--max-parallel", "2", "--quiet", "--json")
+        self.assertEqual(len(res["claimed"]), 2)
+        tr = sorted(self.traces(), key=lambda x: x["start"])
+        self.assertEqual(len(tr), 2)
+        self.assertLess(tr[1]["start"], tr[0]["end"], "不同 worktree 未并行")
+
+    def test_nonzero_exit_no_auto_rerun(self):
+        tid, st = self.run_one("codebuddy", "fail")
+        self.assertEqual(st["task"]["state"], "failed")
+        self.assertEqual(st["task"]["attempt"], 1)
+        after = self.jcall("worker", "--once", "--quiet", "--json")
+        self.assertEqual(after["claimed"], [])
+        self.assertEqual(len(self.traces()), 1, "CLI 失败后被擅自重跑")
+
+    def test_timeout(self):
+        os.environ["DOTQ_FAKE_MODE"] = "slow"
+        os.environ["DOTQ_FAKE_SLEEP"] = "6"
+        tid = "timeout-1"
+        self.submit(tid, "codebuddy", 0, ("--timeout", "1"))
+        self.jcall("worker", "--once", "--quiet", "--json")
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["task"]["state"], "timeout")
+
+    def test_delivery_requires_real_commit(self):
+        _, st = self.run_one("codebuddy", "ok", 0, ("--require-commit",))
+        self.assertEqual(st["task"]["state"], "failed")
+        self.assertIsNone(st["receipt"]["commit_sha"])
+        _, st2 = self.run_one("agy", "commit", 1, ("--delivery", '{"require_commit": true, "commit_message_contains": "delivery:"}'))
+        self.assertEqual(st2["task"]["state"], "succeeded", st2["task"])
+        self.assertIsNotNone(st2["receipt"]["commit_sha"])
+        self.assertEqual(st2["receipt"]["new_commits"], 1)
+
+    def test_cancel_queued(self):
+        tid = "cancel-1"
+        self.submit(tid)
+        r = self.jcall("cancel", "--task-id", tid, "--reason", "operator cancel", "--json")
+        self.assertEqual(r["status"], "cancelled")
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["task"]["state"], "cancelled")
+        self.assertIsNotNone(st["receipt"])
+        self.assertEqual(self.traces(), [])
+
+    def test_interrupt_recovery(self):
+        tid = "crash-1"
+        self.submit(tid)
+        core = Core(load_config(self.cfg_path, self.state))
+        core.store.execute(
+            "UPDATE tasks SET state='running', started_at=?, lease_until=?, attempt=1 WHERE id=?",
+            (now() - 100, now() - 10, tid),
+        )
+        core.store.execute(
+            "INSERT OR IGNORE INTO worktree_locks(worktree_key, task_id, owner, acquired_at) VALUES (?,?,?,?)",
+            (str(self.wts[0]).lower(), tid, "dead-worker", now() - 100),
+        )
+        r = self.jcall("worker", "--recover-only", "--quiet", "--json")
+        self.assertIn(tid, r["recovered"])
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["task"]["state"], "interrupted")
+        self.assertIsNotNone(st["receipt"])
+        self.assertEqual(self.traces(), [], "恢复时擅自重跑了代码任务")
+        again = self.jcall("worker", "--once", "--quiet", "--json")
+        self.assertEqual(again["claimed"], [])
+        self.assertEqual(core.store.one("SELECT COUNT(*) c FROM worktree_locks")["c"], 0)
+
+    def test_receipt_and_comment_whitelist(self):
+        tid, st = self.run_one("codebuddy", "ok")
+        body = self.stats()["comments"][0]["body"]
+        for banned in ("SECRET_SPEC_MARKER", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456",
+                       "C:\\private", "path-omitted", "DOTQ_GITHUB_TOKEN", "offline-fake-token"):
+            self.assertNotIn(banned, body, "评论泄漏了禁止内容：%s" % banned)
+            self.assertNotIn(banned, json.dumps(st["receipt"], ensure_ascii=False))
+        log = (Path(self.state) / "logs" / (tid + ".log")).read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_SPEC_MARKER", log, "日志里出现了任务正文")
+
+    def test_agy_attached_prompt_shape_and_no_log_leak(self):
+        from dotq.config import load_config
+        from dotq.executors import build_argv
+        cfg = load_config(self.cfg_path, self.state)
+        argv, via_stdin = build_argv(cfg, "agy", "MARKER_PROMPT_BODY")
+        self.assertFalse(via_stdin)
+        self.assertIn("--print=MARKER_PROMPT_BODY", argv)
+        self.assertLess(argv.index("--output-format"),
+                        [i for i, a in enumerate(argv) if a.startswith("--print=")][0])
+        _, st = self.run_one("agy", "ok")
+        self.assertEqual(st["task"]["state"], "succeeded")
+
+    def test_attached_prompt_not_written_to_log(self):
+        tid, st = self.run_one("agy", "ok")
+        log = (Path(self.state) / "logs" / (tid + ".log")).read_text(encoding="utf-8")
+        self.assertNotIn("SECRET_SPEC_MARKER", log, "附加式参数把任务正文写进了日志")
+        self.assertIn("<prompt-omitted>", log)
+
+    def test_status_json_polling(self):
+        self.set_mode("down")
+        tid, st = self.run_one("agy", "ok")
+        self.assertEqual(st["notification"]["state"], "failed")
+        agg = self.jcall("status", "--json")
+        self.assertGreaterEqual(agg["counts"]["pending_notifications"], 1)
+        self.assertTrue(any(n["task_id"] == tid for n in agg["pending_notifications"]))
+        self.assertFalse(agg["dot_channel_confirmed"] is True)
+
+
+class TestGithubNotify(Base):
+    """评论体、评论 ID/链接、三阶段、去重、断线补发、响应丢失、试发命令。"""
+
+    def test_comment_body_machine_readable(self):
+        tid, st = self.run_one("codebuddy", "ok")
+        body = self.stats()["comments"][0]["body"]
+        self.assertTrue(body.startswith(PREFIX + "\n"))
+        machine = json.loads(body.split("\n", 1)[1])
+        expected = {"schema_version", "event_id", "job_id", "executor", "status",
+                    "branch", "commit_sha", "ended_at", "reason"}
+        self.assertEqual(set(machine), expected)
+        self.assertEqual(machine["event_id"], event_id_for(tid))
+        self.assertEqual(machine["job_id"], tid)
+        self.assertEqual(machine["executor"], "codebuddy")
+        self.assertEqual(machine["status"], "succeeded")
+        self.assertEqual(machine["branch"], "feat/dotq-test")
+        self.assertIsNone(machine["commit_sha"])
+        self.assertTrue(machine["reason"])
+        self.assertTrue(machine["ended_at"])
+
+    def test_comment_id_url_and_three_stages(self):
+        tid, st = self.run_one("agy", "ok")
+        n = st["notification"]
+        self.assertEqual(n["state"], "sent")
+        self.assertIsNotNone(n["github_comment_id"])
+        self.assertIn("offline/comments/", n["github_comment_url"])
+        self.assertEqual(n["github_sender"], "dotq-bot")
+        self.assertIsNotNone(st["stages"]["local_receipt_saved_at"])
+        self.assertIsNotNone(st["stages"]["github_comment_accepted_at"])
+        self.assertIsNone(st["stages"]["dot_acked_at"], "本地回执/GitHub 收到不得冒充 Dot 已收到")
+        kinds = [e["kind"] for e in st["events"]]
+        self.assertIn("execution_finished", kinds)
+        self.assertIn("notify_sent", kinds)
+        self.assertNotIn("dot_acked", kinds)
+
+    def test_simulated_success_cannot_be_acked_as_dot(self):
+        tid, st = self.run_one("codebuddy", "ok")
+        eid = event_id_for(tid)
+        for src in ("local", "test", "mock", "simulate"):
+            rc, _, err = self.call("ack", "--event-id", eid, "--source", src,
+                                   "--proof", "fake", "--json")
+            self.assertEqual(rc, 1, "本地模拟来源不应能登记 Dot 已收到：%s" % err)
+        self.assertIsNone(self.jcall("status", "--task-id", tid, "--json")["stages"]["dot_acked_at"])
+
+    def test_all_terminal_states_send_comment(self):
+        expected = []
+        for mode, state in (("ok", "succeeded"), ("fail", "failed"), ("quota", "quota_exceeded")):
+            os.environ["DOTQ_FAKE_MODE"] = mode
+            tid = "all-" + mode
+            self.submit(tid)
+            self.jcall("worker", "--once", "--quiet", "--json")
+            expected.append((tid, state))
+        tid = "all-cancel"
+        self.submit(tid)
+        self.jcall("cancel", "--task-id", tid, "--json")
+        expected.append((tid, "cancelled"))
+        bodies = [c["body"] for c in self.stats()["comments"]]
+        self.assertEqual(len(bodies), 4)
+        parsed = {json.loads(b.split("\n", 1)[1])["job_id"]: json.loads(b.split("\n", 1)[1])
+                  for b in bodies}
+        for tid, state in expected:
+            self.assertEqual(parsed[tid]["status"], state)
+            self.assertIn("event_id", parsed[tid])
+
+    def test_duplicate_comment_dedupe_by_event_id_and_sender(self):
+        tid = "dup-1"
+        eid = event_id_for(tid)
+        seed_body = PREFIX + "\n" + json.dumps({
+            "schema_version": 1, "event_id": eid, "job_id": tid, "executor": "codebuddy",
+            "status": "succeeded", "branch": "feat/dotq-test", "commit_sha": None,
+            "ended_at": "2026-01-01T00:00:00+08:00", "reason": "already_posted",
+        }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        self.seed_comment(seed_body)
+        seeded = self.stats()
+        self.assertEqual(seeded["created_count"], 1)
+        self.submit(tid)
+        self.jcall("worker", "--once", "--quiet", "--json")
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["notification"]["state"], "sent")
+        self.assertEqual(st["notification"]["github_comment_id"],
+                         str(seeded["comments"][0]["id"]), "应复用既有评论 ID")
+        self.assertEqual(self.stats()["post_count"], 0, "查重命中后不应再 POST")
+        self.assertEqual(self.stats()["created_count"], 1, "出现重复评论")
+        r = self.jcall("retry-notify", "--event-id", eid, "--include-sent", "--force", "--json")
+        self.assertEqual(r["results"][0]["status"], "sent")
+        self.assertEqual(self.stats()["post_count"], 0, "强制补发仍被 event_id 去重")
+
+    def test_dedupe_ignores_other_sender(self):
+        """同一 event_id 但别的账号评论，不算本发送账号已发，应正常发一条。"""
+        tid = "dup-other"
+        eid = event_id_for(tid)
+        self.seed_comment(PREFIX + "\n" + json.dumps({"event_id": eid}), login="someone-else")
+        self.submit(tid)
+        self.jcall("worker", "--once", "--quiet", "--json")
+        self.assertEqual(self.stats()["created_count"], 2)
+        self.assertEqual(self.stats()["post_count"], 1)
+
+    def test_network_outage_resend_without_cli_rerun(self):
+        self.set_mode("down")
+        tid, st = self.run_one("codebuddy", "ok")
+        eid = event_id_for(tid)
+        self.assertEqual(st["task"]["state"], "succeeded")
+        self.assertIsNotNone(st["stages"]["local_receipt_saved_at"])
+        self.assertIsNone(st["stages"]["github_comment_accepted_at"])
+        self.assertEqual(st["notification"]["state"], "failed")
+        self.assertEqual(self.stats()["created_count"], 0)
+        self.set_mode("normal")
+        r = self.jcall("retry-notify", "--event-id", eid, "--json")
+        self.assertEqual(r["results"][0]["status"], "sent")
+        st2 = self.jcall("status", "--task-id", tid, "--json")
+        self.assertIsNotNone(st2["stages"]["github_comment_accepted_at"])
+        self.assertIsNone(st2["stages"]["dot_acked_at"])
+        self.assertEqual(self.stats()["created_count"], 1)
+        self.assertEqual(len(self.traces()), 1, "补发通知导致 CLI 重跑")
+
+    def test_response_lost_then_precheck_recovers_comment_id(self):
+        self.set_mode("response_lost")
+        tid, st = self.run_one("agy", "fail")
+        eid = event_id_for(tid)
+        self.assertEqual(st["notification"]["state"], "failed")
+        self.assertEqual(self.stats()["created_count"], 1, "服务端应已写入评论")
+        self.assertIsNone(st["notification"]["github_comment_id"])
+        self.set_mode("normal")
+        r = self.jcall("retry-notify", "--event-id", eid, "--json")
+        self.assertEqual(r["results"][0]["status"], "sent")
+        self.assertTrue(r["results"][0]["deduped"])
+        st2 = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st2["notification"]["github_comment_id"],
+                         str(self.stats()["comments"][0]["id"]))
+        self.assertEqual(self.stats()["created_count"], 1, "响应丢失后补发产生了重复评论")
+        self.assertEqual(self.stats()["post_count"], 1)
+        self.assertEqual(len(self.traces()), 1)
+
+    def test_unconfigured_target_keeps_local_receipt_only(self):
+        cfg = self.write_config(target=False, name="no-target.json")
+        tid = "no-target"
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        self.submit(tid)
+        self.jcall("worker", "--once", "--quiet", "--json", cfg_path=cfg)
+        st = self.jcall("status", "--task-id", tid, "--json", cfg_path=cfg)
+        self.assertIsNotNone(st["receipt"])
+        self.assertEqual(st["notification"]["state"], "pending")
+        self.assertEqual(self.stats()["post_count"], 0, "未配置目标却发了评论")
+        agg = self.jcall("status", "--json", cfg_path=cfg)
+        self.assertTrue(any(n["task_id"] == tid for n in agg["pending_notifications"]))
+
+    def test_local_file_adapter_simulated_success_not_dot_acked(self):
+        cfg = self.write_config(adapter="file", name="file-cfg.json")
+        tid = "file-1"
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        self.submit(tid)
+        self.jcall("worker", "--once", "--quiet", "--json", cfg_path=cfg)
+        st = self.jcall("status", "--task-id", tid, "--json", cfg_path=cfg)
+        self.assertEqual(st["notification"]["state"], "sent")
+        self.assertIsNone(st["stages"]["dot_acked_at"], "本地模拟不得写成 Dot 已收到")
+
+    def test_test_comment_dry_run_no_network(self):
+        r = self.jcall("test-comment", "--pr", "4242", "--owner", "explicit-owner",
+                       "--repo", "explicit-private", "--json")
+        self.assertEqual(r["mode"], "dry_run")
+        self.assertFalse(r["sent"])
+        self.assertTrue(r["comment_body"].startswith(PREFIX))
+        self.assertTrue(r["machine"]["test"])
+        self.assertEqual(self.stats()["post_count"], 0, "dry-run 不应发任何请求")
+
+    def test_test_comment_live_requires_explicit_pr_and_authorization(self):
+        cases = [
+            ("test-comment", "--confirm-live-send", "--authorized-by", "suite", "--json"),
+            ("test-comment", "--pr", "1", "--owner", "o", "--repo", "r",
+             "--confirm-live-send", "--json"),
+        ]
+        for argv in cases:
+            rc, _, err = self.call(*argv)
+            self.assertEqual(rc, 1, "缺少明确 PR 或授权时应拒绝：%s" % (argv,))
+        self.assertEqual(self.stats()["post_count"], 0)
+
+    def test_test_comment_live_one_offline_receipt(self):
+        r = self.jcall(
+            "test-comment", "--pr", "1", "--owner", "offline-owner",
+            "--repo", "offline-private-repo", "--confirm-live-send",
+            "--authorized-by", "offline-test-suite", "--json",
+        )
+        self.assertEqual(r["mode"], "live_send")
+        self.assertTrue(r["sent"])
+        self.assertTrue(r["event_id"])
+        self.assertTrue(r["github_comment_id"])
+        self.assertTrue(r["github_comment_url"])
+        self.assertIsNone(r["dot_acked_at"])
+        self.assertEqual(self.stats()["created_count"], 1)
+        self.assertEqual(self.stats()["post_count"], 1)
+        self.assertTrue(json.loads(self.stats()["comments"][0]["body"].split("\n", 1)[1])["test"])
+        # 同一 event_id 再补发，不得产生第二条评论
+        self.jcall("retry-notify", "--event-id", r["event_id"], "--include-sent", "--force", "--json")
+        self.assertEqual(self.stats()["created_count"], 1)
+
+    def test_config_rejects_token_in_file(self):
+        p = self.root / "bad.json"
+        raw = json.loads(Path(self.cfg_path).read_text(encoding="utf-8"))
+        raw["notify"]["github_pr"]["auth"]["token"] = "MUST-NOT-BE-IN-GIT"
+        p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        rc, _, err = self.call("doctor", "--json", cfg_path=str(p))
+        self.assertEqual(rc, 2)
+        self.assertIn("不允许出现", err)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
