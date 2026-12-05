@@ -8,7 +8,8 @@
 - 第三轮记录更新：`4dfa0e80b3d18bfd6a56310504a787b9c357456d`
 - **第四轮（按单指定模型 + 模型限量处理）：`00810899badf1f4be0cd5bd630c5c8545e4ac862`**
 - **第五轮（按单指定思考等级 `--effort`）：原分支 `2e75bb538b94b6a4b147263b9e1876eb8d300723`；私有仓库 `main` `e3e2a257746358d032006cebd1d6d698d8e8c804`**
-- 本文件所在提交为上述增量之后的一笔记录更新。
+- **第六轮（思考等级按单可选、可不填；回执分离请求与确认等级）：原分支 `4b047f2ca91c62562b3efc9141f1008eab116a7f`；私有仓库 `main` `7a62dd7bbe001ab79abdd77237c7249ba7a043f4`**
+- 本文件所在提交为上述增量之后的一笔记录更新（两边同为「第六轮交付记录」提交）。
 - 分支：`feat/dot-dispatch-cli`；仓库：`CoderJackie/delivery-coordinator`。
 - 独立开发目录（worktree）：`E:\Project\dot-dispatch-cli`。
 - 另有私有仓库 `CoderJackie/dot-dispatch-cli`（存放工具本身），本机独立 clone 在
