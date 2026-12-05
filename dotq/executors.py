@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -124,6 +125,194 @@ def _parse_help_efforts(help_text: str) -> list[str]:
         if out:
             return out
     return []
+
+
+# ------------------------------------------------------------------ 思考等级
+# 语义：只按任务指定、可不填；只有 CLI 原生支持时才用原生参数。
+# 不支持/无法确认时明确标注，绝不换模型，也绝不把「请用 X 档位思考」塞进提示词。
+EFFORT_STATUS_LABELS = {
+    "not_requested": "未请求",
+    "native_supported": "支持（CLI 原生参数）",
+    "unsupported": "不支持",
+    "not_confirmed": "未确认",
+}
+
+EFFORT_REJECT_PATTERNS = [
+    r"(?:unknown|unrecognized|unexpected)\s+(?:option|argument|flag).{0,60}effort",
+    r"invalid\s+(?:value|choice|argument).{0,60}(?:--effort|effort\s+level)",
+    r"--effort.{0,60}(?:not\s+supported|unsupported|is\s+not\s+allowed|invalid)",
+    r"(?:不支持|无效|无法识别).{0,30}(?:--effort|思考等级|档位)",
+]
+_COMPILED_EFFORT_REJECT = [re.compile(p, re.I) for p in EFFORT_REJECT_PATTERNS]
+_CLI_EFFORT_KEYS = ("effort", "reasoning_effort", "reasoningEffort",
+                    "thinking_effort", "model_reasoning_effort")
+_CLI_EFFORT_NESTED = {"metadata", "config", "session", "usage", "result", "settings", "options"}
+
+
+def effort_levels(spec: dict, info: dict | None) -> tuple[list[str], str]:
+    """档位清单优先取 CLI --help 实解析，其次配置声明；都拿不到就不臆造。"""
+    cli = [str(x).strip().lower() for x in ((info or {}).get("available_efforts") or []) if x]
+    if cli:
+        return cli, "cli_help"
+    cfg = [str(x).strip().lower() for x in (spec.get("supported_efforts") or []) if x]
+    if cfg:
+        return cfg, "config_supported_efforts"
+    return [], "none"
+
+
+def _effort_result(status: str, requested=None, confirmed=None, note: str = "", **extra) -> dict:
+    out = {
+        "requested_effort": requested,
+        "confirmed_effort": confirmed,
+        "effort_status": status,
+        "effort_label": EFFORT_STATUS_LABELS[status],
+        "effort_note": note,
+    }
+    out.update(extra)
+    return out
+
+
+def resolve_effort(spec: dict, info: dict | None, requested: str | None) -> dict:
+    """派单/执行前判断：这一档能不能用 CLI 原生参数如实设置。
+
+    返回「请求的等级」与「支持状态」；此刻尚未执行，confirmed_effort 一律为 None。
+    """
+    req = str(requested).strip().lower() if requested else None
+    if not req:
+        return _effort_result(
+            "not_requested", note="本单未指定思考等级；不注入任何参数，也不改写任务正文")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,20}", req):
+        return _effort_result(
+            "unsupported", req, None,
+            "档位名 %s 不是合法的原生参数取值；不换模型、不改提示词" % req)
+    flag = str(spec.get("effort_flag") or "").strip()
+    if not flag:
+        return _effort_result(
+            "unsupported", req, None,
+            "执行器未声明原生思考等级参数（effort_flag）；不换模型、不改提示词")
+    info = info or {}
+    if info.get("available") and info.get("effort_flag_supported") is False:
+        return _effort_result(
+            "unsupported", req, None,
+            "CLI --help 未列出 %s 原生参数；不换模型、不改提示词" % flag)
+    levels, source = effort_levels(spec, info)
+    if not levels:
+        return _effort_result(
+            "not_confirmed", req, None,
+            "CLI 与配置都没给出档位清单，无法确认原生支持；不声称已生效、不换模型、不改提示词")
+    if req not in levels:
+        return _effort_result(
+            "unsupported", req, None,
+            "档位 %s 不在原生档位清单（%s）里；不换模型、不改提示词" %
+            (req, ", ".join(levels)))
+    return _effort_result(
+        "native_supported", req, None,
+        "档位清单来自 %s；将用原生参数 %s %s 传入，执行后再确认" %
+        ("CLI --help" if source == "cli_help" else "配置 supported_efforts", flag, req),
+        native_flag=flag, levels=levels, levels_source=source,
+    )
+
+
+def _effort_from_obj(obj) -> str | None:
+    if not isinstance(obj, dict):
+        return None
+    for key in _CLI_EFFORT_KEYS:
+        v = obj.get(key)
+        if isinstance(v, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,20}", v.strip().lower()):
+            return v.strip().lower()
+    for k, v in obj.items():
+        if isinstance(v, dict) and str(k).lower() in _CLI_EFFORT_NESTED:
+            got = _effort_from_obj(v)
+            if got:
+                return got
+    return None
+
+
+def effort_from_cli_output(text: str) -> str | None:
+    """CLI 若回报实际档位就采信；不回报就返回 None，绝不猜。"""
+    sample = text or ""
+    if not sample:
+        return None
+    dec = json.JSONDecoder()
+    for i, m in enumerate(re.finditer(r"\{", sample[:65536])):
+        if i >= 200:
+            break
+        try:
+            obj, _ = dec.raw_decode(sample[m.start():])
+        except (ValueError, TypeError):
+            continue
+        got = _effort_from_obj(obj)
+        if got:
+            return got
+    return None
+
+
+def effort_rejected_by_cli(text: str) -> bool:
+    """CLI 明确拒绝 --effort 参数时不算「支持」，更不算「已生效」。"""
+    clean = redact(text or "")
+    return any(p.search(clean) for p in _COMPILED_EFFORT_REJECT)
+
+
+def confirm_effort(resolution: dict, cli_output: str, cli_exit_code: int | None,
+                   cli_completed: bool) -> dict:
+    """执行后确认：只有 CLI 真的跑完且没拒绝原生参数，才写「实际确认的等级」。"""
+    out = dict(resolution)
+    if resolution["effort_status"] != "native_supported":
+        return out
+    req = resolution["requested_effort"]
+    # CLI 明确拒绝参数 = 确定「不支持」，优先于任何退出码判断。
+    if effort_rejected_by_cli(cli_output):
+        out.update({
+            "confirmed_effort": None,
+            "effort_status": "unsupported",
+            "effort_label": EFFORT_STATUS_LABELS["unsupported"],
+            "effort_note": "CLI 拒绝原生思考等级参数；不换模型、不改提示词、不声称已生效",
+        })
+        return out
+    if not cli_completed or cli_exit_code != 0:
+        out.update({
+            "confirmed_effort": None,
+            "effort_status": "not_confirmed",
+            "effort_label": EFFORT_STATUS_LABELS["not_confirmed"],
+            "effort_note": "CLI 未正常跑完（rc=%s），不声称思考等级已生效" % cli_exit_code,
+        })
+        return out
+    levels = resolution.get("levels") or []
+    reported = effort_from_cli_output(cli_output)
+    if reported and levels and reported not in levels:
+        out.update({
+            "confirmed_effort": None,
+            "effort_status": "not_confirmed",
+            "effort_label": EFFORT_STATUS_LABELS["not_confirmed"],
+            "effort_note": "CLI 回报的档位 %s 不在原生清单里，不声称已生效" % reported,
+        })
+        return out
+    source = ("CLI --help 原生清单" if resolution.get("levels_source") == "cli_help"
+              else "配置声明的原生清单")
+    if reported:
+        out["confirmed_effort"] = reported
+        out["effort_note"] = ("CLI 输出回报档位 %s，依据 CLI 回显确认%s" %
+                             (reported, "（与请求档位不同）" if reported != req else ""))
+    else:
+        out["confirmed_effort"] = req
+        out["effort_note"] = ("CLI 未回显档位；依据 %s + 参数未被拒绝确认；"
+                              "未改提示词、未换模型" % source)
+    return out
+
+
+def public_effort_fields(eff: dict | None) -> dict:
+    """对外字段：请求与确认分开；effort 保留为「实际确认等级」的兼容别名。"""
+    if not eff:
+        eff = resolve_effort({}, None, None)
+    status = eff.get("effort_status") or "not_requested"
+    return {
+        "requested_effort": eff.get("requested_effort"),
+        "confirmed_effort": eff.get("confirmed_effort"),
+        "effort_status": status,
+        "effort_label": EFFORT_STATUS_LABELS.get(status, "未确认"),
+        "effort_note": short_reason(eff.get("effort_note"), 160) or None,
+        "effort": eff.get("confirmed_effort"),
+    }
 
 
 def parse_quota(text: str) -> list[dict]:
@@ -262,9 +451,10 @@ def build_argv(cfg: dict, executor: str, prompt: str,
                effort: str | None = None) -> tuple[list[str], bool]:
     """构造非交互命令。
 
-    按单 model / fallback_model / effort 覆盖执行器配置里的默认值。
-    `--fallback-model` 只对声明了 supports_fallback_model 的执行器注入：
-    切换发生在同一次 CLI 执行内部，不是工具重跑任务。
+    model / fallback_model 可按单覆盖执行器配置默认值；思考等级**只按单传入**，
+    且必须由 resolve_effort 判定为 native_supported 后才会走到这里。
+    不填 --effort 就不注入任何参数，也不往提示词里塞「思考等级」。
+    `--fallback-model` 只对声明了 supports_fallback_model 的执行器注入。
     """
     spec = cfg["executors"][executor]
     head: list[str] = [str(spec["command"])] + [str(x) for x in spec.get("base_args", [])]
@@ -280,11 +470,11 @@ def build_argv(cfg: dict, executor: str, prompt: str,
     fb = fallback_model if fallback_model is not None else spec.get("fallback_model")
     if fb and spec.get("supports_fallback_model") and spec.get("fallback_model_flag"):
         flags += [str(spec["fallback_model_flag"]), str(fb)]
-    chosen_effort = effort if effort is not None else spec.get("effort")
+    chosen_effort = str(effort).strip().lower() if effort else None
     if chosen_effort:
         if not eff_flag:
             raise ConfigError("执行器 %s 未声明 effort_flag，无法传思考等级" % executor)
-        flags += [eff_flag, str(chosen_effort)]
+        flags += [eff_flag, chosen_effort]
     via = spec.get("prompt_via", "argv")
     via_stdin = via == "stdin"
     if via == "attached":

@@ -3,7 +3,8 @@
 
 - 只在一个全新的临时 Git 仓库/worktree 中进行，不读任何项目目录。
 - --mode plan（只规划不落盘）+ 无害提示词；前后核对 worktree 文件清单。
-- 按单 --effort low，验证一等公民思考等级在工具→真实 CLI 的完整链路上生效。
+- 按单 --effort low，验证「请求的等级 / 实际确认的等级」在工具→真实 CLI 的链路上分开记录。
+- 再按单 --effort minimal（agy 1.5.25 原生无此档），验证明确显示「不支持」且不调用 CLI。
 - notify.adapter=null，不发送任何外部通知。
 - 复跑：DOTQ_EXTRA_PATH="D:\\AI\\agy-cli" py -3 evidence\\live_agy_dispatch.py
 """
@@ -84,13 +85,33 @@ def main() -> int:
                        "--base-sha", sha, "--worktree", str(wt), "--spec", spec,
                        "--timeout", "120", "--effort", "low", "--json"])
     rc2 = cli_main(base + ["worker", "--once", "--quiet", "--json"])
+    # 第二单用 agy 原生不支持的 minimal：应当在 worker 里直接收口，不调用 CLI。
+    rc3 = cli_main(base + ["submit", "--task-id", "LIVE-AGY-2", "--executor", "agy",
+                       "--repo", str(repo), "--branch", "feat/live-smoke",
+                       "--base-sha", sha, "--worktree", str(wt), "--spec", spec,
+                       "--timeout", "120", "--effort", "minimal", "--json"])
+    rc4 = cli_main(base + ["worker", "--once", "--quiet", "--json"])
     after = files(wt)
     from dotq.config import load_config
     from dotq.core import Core
     core = Core(load_config(str(cp), str(td / "state")))
     st = core.status("LIVE-AGY-1")
+    st2 = core.status("LIVE-AGY-2")
     log = (Path(cfg["state_dir"]) / "logs" / "LIVE-AGY-1.log")
     log_head = redact(log.read_text(encoding="utf-8", errors="replace")[:600]) if log.exists() else ""
+    unsupported_log = Path(cfg["state_dir"]) / "logs" / "LIVE-AGY-2.log"
+
+    def effort_of(task: dict, receipt: dict) -> dict:
+        return {
+            "requested_effort": task.get("requested_effort"),
+            "confirmed_effort": task.get("confirmed_effort"),
+            "effort_status": task.get("effort_status"),
+            "effort_label": task.get("effort_label"),
+            "effort_note": task.get("effort_note"),
+            "receipt_requested_effort": (receipt or {}).get("requested_effort"),
+            "receipt_confirmed_effort": (receipt or {}).get("confirmed_effort"),
+            "receipt_effort_label": (receipt or {}).get("effort_label"),
+        }
 
     out = {
         "trial_type": "tool_mediated_real_agy_dispatch",
@@ -104,11 +125,21 @@ def main() -> int:
         "project_files_modified": False,
         "submit_rc": rc1,
         "worker_rc": rc2,
+        "unsupported_submit_rc": rc3,
+        "unsupported_worker_rc": rc4,
         "duration_sec": round(time.time() - t0, 2),
         "task_state": st["task"]["state"],
         "task_effort": st["task"]["effort"],
         "receipt_effort": (st["receipt"] or {}).get("effort"),
         "effort_in_log": "--effort low" in log_head,
+        "effort": effort_of(st["task"], st["receipt"]),
+        "unsupported_case": {
+            "task_state": st2["task"]["state"],
+            "reason": st2["task"]["reason"],
+            "cli_exit_code": st2["task"]["cli_exit_code"],
+            "cli_not_called": not unsupported_log.exists(),
+            "effort": effort_of(st2["task"], st2["receipt"]),
+        },
         "cli_exit_code": st["task"]["cli_exit_code"],
         "cli_version": st["task"]["cli_version"],
         "reason": st["task"]["reason"],

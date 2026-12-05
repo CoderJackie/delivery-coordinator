@@ -97,11 +97,16 @@ class Base(unittest.TestCase):
         os.environ["DOTQ_FAKE_MODE"] = "ok"
         os.environ.pop("DOTQ_FAKE_SLEEP", None)
         os.environ.pop("DOTQ_FAKE_MODE_MAP", None)
+        for k in ("DOTQ_FAKE_EFFORT_REPORT", "DOTQ_FAKE_EFFORT_REJECT",
+                  "DOTQ_FAKE_EFFORT_HELP_NO_LEVELS", "DOTQ_FAKE_NO_EFFORT_HELP"):
+            os.environ.pop(k, None)
         self.reset_server()
         self.cfg_path = self.write_config()
 
     def tearDown(self):
-        for k in ("DOTQ_FAKE_MODE", "DOTQ_FAKE_SLEEP", "DOTQ_FAKE_MODE_MAP", "DOTQ_FAKE_TRACE_DIR"):
+        for k in ("DOTQ_FAKE_MODE", "DOTQ_FAKE_SLEEP", "DOTQ_FAKE_MODE_MAP", "DOTQ_FAKE_TRACE_DIR",
+                  "DOTQ_FAKE_EFFORT_REPORT", "DOTQ_FAKE_EFFORT_REJECT",
+                  "DOTQ_FAKE_EFFORT_HELP_NO_LEVELS", "DOTQ_FAKE_NO_EFFORT_HELP"):
             os.environ.pop(k, None)
         self.tmp.cleanup()
 
@@ -353,7 +358,9 @@ class TestGithubNotify(Base):
         machine = json.loads(body.split("\n", 1)[1])
         expected = {"schema_version", "event_id", "job_id", "executor", "status",
                     "branch", "commit_sha", "ended_at", "reason",
-                    "model", "suggested_model", "effort"}
+                    "model", "suggested_model",
+                    "requested_effort", "confirmed_effort", "effort_status",
+                    "effort_label", "effort_note", "effort"}
         self.assertEqual(set(machine), expected)
         self.assertEqual(machine["event_id"], event_id_for(tid))
         self.assertEqual(machine["job_id"], tid)
@@ -851,7 +858,7 @@ class TestModelSupport(Base):
 
 
 class TestEffortSupport(Base):
-    """按单思考等级：进命令/回执/评论、按执行器档位校验、去重、继承覆盖、只读清单。"""
+    """思考等级：按单可选、原生支持才用、不支持明确显示、请求与确认分开记录。"""
 
     def _cfg_patch(self, patch: dict, name: str = "cfg-effort.json") -> str:
         raw = json.loads(Path(self.cfg_path).read_text(encoding="utf-8"))
@@ -879,39 +886,147 @@ class TestEffortSupport(Base):
     def _worker(self):
         return self.jcall("worker", "--once", "--quiet", "--json")
 
-    def _raw_submit(self, tid, executor, effort):
-        return self.call(
-            "submit", "--task-id", tid, "--executor", executor,
-            "--repo", str(self.repo), "--branch", "feat/dotq-test",
-            "--base-sha", self.sha, "--worktree", str(self.wts[0]),
-            "--spec", "x", "--effort", effort, "--json",
-        )
+    def _worker_all(self):
+        return self.jcall("worker", "--max-parallel", "2", "--quiet", "--json")
 
-    def test_effort_reaches_cli_receipt_and_comment(self):
+    def _status(self, tid: str) -> dict:
+        return self.jcall("status", "--task-id", tid, "--json")
+
+    def test_no_effort_request_is_not_injected(self):
+        tid = "eff-none"
+        r = self.submit(tid, "codebuddy", 0)
+        self.assertIsNone(r["requested_effort"])
+        self.assertIsNone(r["confirmed_effort"])
+        self.assertEqual(r["effort_status"], "not_requested")
+        self.assertEqual(r["effort_label"], "未请求")
+        self.assertTrue(r["will_execute_cli"])
+        self._worker()
+        st = self._status(tid)
+        self.assertEqual(st["task"]["state"], "succeeded")
+        self.assertNotIn("--effort", self._log(tid))
+        self.assertIsNone(st["receipt"]["confirmed_effort"])
+        self.assertEqual(st["receipt"]["effort_status"], "not_requested")
+        m = self._machine()
+        self.assertIsNone(m["requested_effort"])
+        self.assertIsNone(m["confirmed_effort"])
+        self.assertIsNone(m["effort"])
+        self.assertEqual(m["effort_label"], "未请求")
+
+    def test_native_effort_requested_then_confirmed(self):
         tid = "eff-1"
         r = self.submit(tid, "codebuddy", 0,
                         ("--model", "fake-model-a", "--effort", "high"))
-        self.assertEqual(r["effort"], "high")
+        self.assertEqual(r["requested_effort"], "high")
+        self.assertEqual(r["effort_status"], "native_supported")
+        self.assertIsNone(r["confirmed_effort"], "派单时不得提前声称已确认")
         self._worker()
-        st = self.jcall("status", "--task-id", tid, "--json")
+        st = self._status(tid)
         self.assertEqual(st["task"]["state"], "succeeded")
-        self.assertEqual(st["task"]["effort"], "high")
+        self.assertEqual(st["task"]["requested_effort"], "high")
+        self.assertEqual(st["task"]["confirmed_effort"], "high")
+        self.assertEqual(st["receipt"]["requested_effort"], "high")
+        self.assertEqual(st["receipt"]["confirmed_effort"], "high")
         self.assertEqual(st["receipt"]["effort"], "high")
-        self.assertEqual(self._machine()["effort"], "high")
+        self.assertEqual(st["receipt"]["effort_status"], "native_supported")
+        m = self._machine()
+        self.assertEqual(m["requested_effort"], "high")
+        self.assertEqual(m["confirmed_effort"], "high")
         self.assertIn("--effort high", self._log(tid))
         self.assertIn("--model fake-model-a", self._log(tid))
         self.assertIn("<prompt-omitted>", self._log(tid))
+        traces = self.traces()
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(traces[0]["effort_value"], "high")
+        self.assertFalse(traces[0]["prompt_mentions_effort"], "不得把档位塞进提示词")
 
-    def test_invalid_effort_rejected_per_executor(self):
-        rc, _, err = self._raw_submit("bad-eff", "agy", "minimal")
-        self.assertEqual(rc, 1)
-        self.assertIn("思考等级", err)
-        self.assertEqual(self.jcall("list", "--json")["count"], 0)
-        r = self.submit("eff-min", "codebuddy", 0, ("--effort", "minimal"))
-        self.assertEqual(r["effort"], "minimal")
+    def test_minimal_supported_only_on_codebuddy(self):
+        cb = self.submit("eff-min-cb", "codebuddy", 1, ("--effort", "minimal"))
+        ag = self.submit("eff-min-ag", "agy", 2, ("--effort", "minimal"))
+        self.assertEqual(cb["effort_status"], "native_supported")
+        self.assertEqual(ag["effort_status"], "unsupported")
+        self.assertEqual(ag["effort_label"], "不支持")
+        self.assertIsNone(ag["confirmed_effort"])
+        self.assertFalse(ag["will_execute_cli"])
+        self._worker_all()
+        st_cb, st_ag = self._status("eff-min-cb"), self._status("eff-min-ag")
+        self.assertEqual(st_cb["receipt"]["confirmed_effort"], "minimal")
+        self.assertEqual(st_ag["task"]["state"], "failed")
+        self.assertIn("effort_unsupported_cli_not_executed", st_ag["task"]["reason"])
+        self.assertEqual(st_ag["receipt"]["requested_effort"], "minimal")
+        self.assertIsNone(st_ag["receipt"]["confirmed_effort"])
+        self.assertEqual(st_ag["receipt"]["effort_label"], "不支持")
+        self.assertEqual(len(self.traces()), 1, "不支持的单绝不调用 CLI")
+        rc, out, _ = self.call("status", "--task-id", "eff-min-ag")
+        self.assertEqual(rc, 0)
+        self.assertIn("不支持", out)
+
+    def test_unsupported_never_switches_model_or_touches_prompt(self):
+        tid = "eff-unsup-model"
+        r = self.submit(tid, "agy", 0, ("--model", "fake-model-a", "--effort", "minimal"))
+        self.assertEqual(r["effort_status"], "unsupported")
         self._worker()
-        self.assertEqual(self.jcall("status", "--task-id", "eff-min", "--json")
-                         ["receipt"]["effort"], "minimal")
+        st = self._status(tid)
+        self.assertEqual(st["task"]["state"], "failed")
+        self.assertEqual(st["task"]["model"], "fake-model-a")
+        self.assertIsNone(st["task"]["suggested_model"])
+        m = self._machine()
+        self.assertEqual(m["model"], "fake-model-a")
+        self.assertEqual(m["effort_status"], "unsupported")
+        self.assertIn("不换模型", m["effort_note"])
+        self.assertIn("不改提示词", m["effort_note"])
+        self.assertEqual(len(self.traces()), 0)
+        self.assertEqual(self.jcall("list", "--json")["count"], 1,
+                         "不支持不得自动建换模型新单")
+
+    def test_cli_reported_effort_is_used_as_confirmed(self):
+        os.environ["DOTQ_FAKE_EFFORT_REPORT"] = "xhigh"
+        tid = "eff-report"
+        self.submit(tid, "codebuddy", 0, ("--effort", "high"))
+        self._worker()
+        rec = self._status(tid)["receipt"]
+        self.assertEqual(rec["requested_effort"], "high")
+        self.assertEqual(rec["confirmed_effort"], "xhigh", "CLI 回报的档位优先")
+        self.assertIn("CLI 输出回报", rec["effort_note"])
+        self.assertEqual(self._machine()["confirmed_effort"], "xhigh")
+
+    def test_cli_rejected_effort_is_marked_unsupported(self):
+        os.environ["DOTQ_FAKE_EFFORT_REJECT"] = "1"
+        tid = "eff-reject"
+        self.submit(tid, "codebuddy", 0, ("--effort", "high"))
+        self._worker()
+        rec = self._status(tid)["receipt"]
+        self.assertEqual(rec["effort_status"], "unsupported")
+        self.assertEqual(rec["effort_label"], "不支持")
+        self.assertIsNone(rec["confirmed_effort"])
+        self.assertIn("CLI 拒绝", rec["effort_note"])
+
+    def test_cancel_does_not_claim_confirmed_effort(self):
+        tid = "eff-cancel"
+        self.submit(tid, "codebuddy", 0, ("--effort", "high"))
+        self.jcall("cancel", "--task-id", tid, "--json")
+        rec = self._status(tid)["receipt"]
+        self.assertEqual(rec["requested_effort"], "high")
+        self.assertIsNone(rec["confirmed_effort"])
+        self.assertEqual(rec["effort_status"], "not_confirmed")
+        self.assertEqual(len(self.traces()), 0)
+
+    def test_blocked_run_does_not_claim_confirmed_effort(self):
+        os.environ["DOTQ_FAKE_MODE"] = "quota"
+        tid = "eff-quota"
+        self.submit(tid, "codebuddy", 0, ("--effort", "high"))
+        self._worker()
+        st = self._status(tid)
+        self.assertEqual(st["task"]["state"], "quota_exceeded")
+        self.assertEqual(st["receipt"]["requested_effort"], "high")
+        self.assertIsNone(st["receipt"]["confirmed_effort"])
+        self.assertEqual(st["receipt"]["effort_status"], "not_confirmed")
+
+    def test_config_default_effort_is_deprecated(self):
+        cfg = self._cfg_patch({"agy": {"effort": "medium"}})
+        rc, _, err = self.call("status", "--json", cfg_path=cfg)
+        self.assertEqual(rc, 2)
+        self.assertIn("已废弃", err)
+        self.assertIn("submit --effort", err)
 
     def test_extra_args_effort_deduplicated(self):
         cfg = self._cfg_patch({"codebuddy": {
@@ -925,19 +1040,7 @@ class TestEffortSupport(Base):
             self.assertNotIn("--effort low", log)
             self.assertEqual(log.count("--effort high"), 1)
 
-    def test_config_default_effort_is_recorded(self):
-        cfg = self._cfg_patch({"agy": {"effort": "medium"}})
-        with self._using(cfg):
-            tid = "eff-default"
-            r = self.submit(tid, "agy", 0)
-            self.assertEqual(r["effort"], "medium")
-            self._worker()
-            log = self._log(tid)
-            self.assertIn("--effort medium", log)
-            self.assertEqual(log.count("--effort medium"), 1)
-            self.assertEqual(self._machine()["effort"], "medium")
-
-    def test_switch_model_inherits_and_overrides_effort(self):
+    def test_switch_model_inherits_and_overrides_requested_effort(self):
         os.environ["DOTQ_FAKE_MODE"] = "model_quota"
         tid = "eff-sw"
         self.submit(tid, "codebuddy", 0,
@@ -946,30 +1049,36 @@ class TestEffortSupport(Base):
         r1 = self.jcall("switch-model", "--task-id", tid,
                         "--model", "fake-model-c", "--authorized-by", "suite",
                         "--new-task-id", "eff-sw-a", "--json")
-        self.assertEqual(r1["effort"], "high")
+        self.assertEqual(r1["requested_effort"], "high")
+        self.assertEqual(r1["effort_status"], "native_supported")
+        self.assertIsNone(r1["confirmed_effort"])
         r2 = self.jcall("switch-model", "--task-id", tid,
                         "--model", "fake-model-b", "--effort", "low",
                         "--authorized-by", "suite",
                         "--new-task-id", "eff-sw-b", "--json")
-        self.assertEqual(r2["effort"], "low")
+        self.assertEqual(r2["requested_effort"], "low")
+        self.assertIsNone(r2["confirmed_effort"])
+        r3 = self.jcall("switch-model", "--task-id", tid,
+                        "--model", "fake-model-c", "--effort", "nonsense",
+                        "--authorized-by", "suite", "--new-task-id", "eff-sw-c", "--json")
+        self.assertEqual(r3["requested_effort"], "nonsense")
+        self.assertEqual(r3["effort_status"], "unsupported")
         self.assertEqual(len(self.traces()), 1, "switch-model 不得执行 CLI")
-        rc, _, err = self.call("switch-model", "--task-id", tid,
-                               "--model", "fake-model-c", "--effort", "nonsense",
-                               "--authorized-by", "suite", "--json")
-        self.assertEqual(rc, 1)
-        self.assertIn("思考等级", err)
-        self.assertEqual(len(self.traces()), 1)
 
     def test_models_and_doctor_list_efforts_readonly(self):
         r = self.jcall("models", "--json")
         cb, ag = r["executors"]["codebuddy"], r["executors"]["agy"]
-        self.assertIn("minimal", cb["supported_efforts"])
-        self.assertNotIn("minimal", ag["supported_efforts"])
+        self.assertTrue(cb["supports_effort"])
+        self.assertTrue(ag["supports_effort"])
+        self.assertEqual(cb["effort_support_label"], "支持（CLI 原生参数）")
+        self.assertEqual(cb["effort_levels_source"], "cli_help")
+        self.assertIn("minimal", cb["effort_levels"])
+        self.assertNotIn("minimal", ag["effort_levels"])
         self.assertEqual(cb["available_efforts"],
-                         ["low", "medium", "high", "xhigh", "max"])
+                         ["minimal", "low", "medium", "high", "xhigh", "max"])
         self.assertTrue(cb["effort_flag_supported"])
         d = self.jcall("doctor", "--list-models", "--json")
-        self.assertIn("available_efforts", d["models"]["agy"])
+        self.assertIn("effort_support_label", d["models"]["agy"])
         self.assertEqual(self.stats()["post_count"], 0)
 
     def test_parse_help_efforts(self):
@@ -984,13 +1093,50 @@ class TestEffortSupport(Base):
                          ["low", "medium", "high", "xhigh", "max"])
         self.assertEqual(executors._parse_help_efforts("nothing here"), [])
 
-    def test_missing_effort_flag_blocks(self):
+    def test_cli_help_levels_are_authoritative_over_config(self):
+        cfg = self._cfg_patch({"agy": {
+            "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]}})
+        with self._using(cfg):
+            r = self.submit("eff-authority", "agy", 0, ("--effort", "minimal"))
+            self.assertEqual(r["effort_status"], "unsupported",
+                             "CLI --help 只有 5 档时，配置多写 minimal 也不能算支持")
+            self.assertEqual(r["effort_label"], "不支持")
+
+    def test_missing_effort_flag_shows_unsupported(self):
         cfg = self._cfg_patch({"agy": {"effort_flag": None}})
         with self._using(cfg):
-            rc, _, err = self._raw_submit("eff-noflag", "agy", "high")
-            self.assertEqual(rc, 1)
-            self.assertIn("effort_flag", err)
-            self.assertEqual(self.jcall("list", "--json")["count"], 0)
+            r = self.submit("eff-noflag", "agy", 0, ("--effort", "high"))
+            self.assertEqual(r["effort_status"], "unsupported")
+            self.assertIn("effort_flag", r["effort_note"])
+            self.assertFalse(r["will_execute_cli"])
+            self._worker()
+            rec = self._status("eff-noflag")["receipt"]
+            self.assertEqual(rec["effort_label"], "不支持")
+            self.assertIsNone(rec["confirmed_effort"])
+            self.assertEqual(len(self.traces()), 0)
+
+    def test_cli_without_effort_flag_shows_unsupported(self):
+        os.environ["DOTQ_FAKE_NO_EFFORT_HELP"] = "1"
+        m = self.jcall("models", "--json")["executors"]["agy"]
+        self.assertFalse(m["supports_effort"])
+        self.assertEqual(m["effort_support_label"], "不支持")
+        r = self.submit("eff-nohelpflag", "agy", 0, ("--effort", "high"))
+        self.assertEqual(r["effort_status"], "unsupported")
+        self.assertEqual(r["effort_label"], "不支持")
+
+    def test_no_level_list_shows_unconfirmed(self):
+        os.environ["DOTQ_FAKE_EFFORT_HELP_NO_LEVELS"] = "1"
+        cfg = self._cfg_patch({"codebuddy": {"supported_efforts": []}})
+        with self._using(cfg):
+            r = self.submit("eff-nolevel", "codebuddy", 0, ("--effort", "high"))
+            self.assertEqual(r["effort_status"], "not_confirmed")
+            self.assertEqual(r["effort_label"], "未确认")
+            self.assertFalse(r["will_execute_cli"])
+            self._worker()
+            st = self._status("eff-nolevel")
+            self.assertEqual(st["task"]["state"], "failed")
+            self.assertIsNone(st["receipt"]["confirmed_effort"])
+            self.assertEqual(len(self.traces()), 0)
 
 
 if __name__ == "__main__":

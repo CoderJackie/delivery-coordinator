@@ -47,7 +47,7 @@ PUBLIC_TASK_FIELDS = (
     "state", "created_at", "started_at", "ended_at", "result", "reason",
     "commit_sha", "new_commits", "cli_exit_code", "cli_version", "attempt",
     "receipt_event_id", "model", "fallback_model", "parent_task_id", "suggested_model",
-    "effort",
+    "effort", "requested_effort", "confirmed_effort", "effort_status", "effort_note",
 )
 
 
@@ -55,6 +55,18 @@ def public_task(row: dict) -> dict:
     out = {k: row.get(k) for k in PUBLIC_TASK_FIELDS}
     for k in ("created_at", "started_at", "ended_at"):
         out[k] = iso(out[k])
+    # 老库行没有新字段：按旧 effort 值降级成「未确认」，绝不把旧值冒充已确认档位。
+    if not out.get("effort_status"):
+        if out.get("requested_effort") or out.get("effort"):
+            out["effort_status"] = "not_confirmed"
+            out["effort_label"] = "未确认"
+            out["effort_note"] = "旧版台账未区分请求与确认，不声称该档位已生效"
+        else:
+            out["effort_status"] = "not_requested"
+            out["effort_label"] = "未请求"
+            out["effort_note"] = None
+    else:
+        out["effort_label"] = executors.EFFORT_STATUS_LABELS.get(out["effort_status"], "未确认")
     return out
 
 
@@ -66,9 +78,10 @@ class Core:
         self._probe_cache: dict[str, dict] = {}
 
     # ------------------------------------------------------------------ submit
-    def _validate_model(self, executor: str, *values: str | None) -> None:
+    def _validate_model(self, executor: str, *values: str | None,
+                        info: dict | None = None) -> None:
         """只有拿到 CLI 实际列出的清单才校验；拿不到就放行，绝不臆造模型 ID。"""
-        info = self._probe(executor, with_models=True)
+        info = info or self._probe(executor, with_models=True)
         known = [str(x) for x in (info.get("available_models") or [])]
         known += [str(x) for x in self.cfg["models"].get("known_models", [])]
         if not known:
@@ -81,24 +94,31 @@ class Core:
                     (v, ", ".join(sorted(allowed))[:400])
                 )
 
-    def _validate_effort(self, executor: str, value: str | None) -> None:
-        """按执行器声明的档位校验；清单拿不到就放行，绝不臆造可用档位。"""
-        if not value:
-            return
-        spec = self.cfg["executors"][executor]
-        allowed = [str(x).strip().lower() for x in (spec.get("supported_efforts") or [])]
-        if not allowed:
-            allowed = [str(x).strip().lower() for x in
-                       (self._probe(executor).get("available_efforts") or [])]
-        if not allowed:
-            return
-        if str(value).strip().lower() not in allowed:
-            raise ValueError(
-                "思考等级 %s 不在执行器 %s 支持的档位里；可用：%s" %
-                (value, executor, ", ".join(allowed))
-            )
-        if not spec.get("effort_flag", "--effort"):
-            raise ValueError("执行器 %s 未声明 effort_flag，无法传思考等级" % executor)
+    def _resolve_effort(self, executor: str, requested: str | None,
+                        info: dict | None = None) -> dict:
+        """用 CLI --help 的真实能力（优先）判定这一档是否原生支持。"""
+        info = info or self._probe(executor)
+        return executors.resolve_effort(self.cfg["executors"][executor], info, requested)
+
+    @staticmethod
+    def _effort_cols(eff: dict) -> tuple:
+        """与 tasks 表 INSERT/UPDATE 的列顺序严格一致：effort 兼容别名在前。"""
+        pub = executors.public_effort_fields(eff)
+        return (pub["effort"], pub["requested_effort"], pub["confirmed_effort"],
+                pub["effort_status"], pub["effort_note"])
+
+    @staticmethod
+    def _effort_from_task(t: dict) -> dict:
+        """未在 run_task 里确认过（取消/中断/CLI 缺失）的收口：不虚报已生效。"""
+        req = t["requested_effort"] or None
+        if not req:
+            return executors.resolve_effort({}, None, None)
+        status = t["effort_status"] or "not_confirmed"
+        if status == "native_supported":
+            status = "not_confirmed"   # 只是派单时预判支持，CLI 还没确认
+        return executors._effort_result(
+            status, req, None,
+            "CLI 未执行完成或未确认；不声称思考等级已生效、未换模型、未改提示词")
 
     def submit(self, p: dict) -> dict:
         task_id = str(p.get("task_id") or short_id("task-"))
@@ -112,14 +132,12 @@ class Core:
             raise ValueError("任务说明不能为空")
         model = str(p["model"]).strip() if p.get("model") else None
         fallback_model = str(p["fallback_model"]).strip() if p.get("fallback_model") else None
-        # 记录「最终生效」的思考等级（按单 > 执行器配置默认），
-        # 否则配置默认档位会漏出回执，Dot 看不出这单实际用了哪档。
-        effort = str(p["effort"]).strip().lower() if p.get("effort") else None
-        if effort is None:
-            default_effort = self.cfg["executors"][p["executor"]].get("effort")
-            effort = str(default_effort).strip().lower() if default_effort else None
-        self._validate_model(p["executor"], model, fallback_model)
-        self._validate_effort(p["executor"], effort)
+        # 思考等级只按任务指定、可不填：请求的等级原样留档，绝不套用隐藏默认值。
+        requested_effort = str(p["effort"]).strip().lower() if p.get("effort") else None
+        probe_info = self._probe(p["executor"], with_models=True)
+        self._validate_model(p["executor"], model, fallback_model, info=probe_info)
+        eff = self._resolve_effort(p["executor"], requested_effort, info=probe_info)
+        effort_cols = self._effort_cols(eff)
         repo = str(Path(str(p["repo"])).expanduser().resolve())
         worktree = str(Path(str(p["worktree"])).expanduser().resolve())
         gt = float(self.cfg["limits"]["git_timeout_sec"])
@@ -142,22 +160,27 @@ class Core:
                     """INSERT INTO tasks
                     (id, executor, repo, branch, base_sha, worktree, worktree_key,
                      spec, delivery_json, timeout_sec, state, created_at, attempt,
-                     model, fallback_model, parent_task_id, effort)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
+                     model, fallback_model, parent_task_id,
+                     effort, requested_effort, confirmed_effort, effort_status, effort_note)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)""",
                     (
                         task_id, p["executor"], repo, str(p["branch"]), str(p["base_sha"]),
                         worktree, normalize_key(worktree), spec, dumps(delivery),
                         timeout, "queued", ts, model, fallback_model,
-                        p.get("parent_task_id"), effort,
+                        p.get("parent_task_id"), *effort_cols,
                     ),
                 )
             except Exception as e:
                 if "UNIQUE" in str(e).upper():
                     raise ValueError("任务 ID 已存在：%s" % task_id) from e
                 raise
-        return {"task_id": task_id, "state": "queued", "worktree_key": normalize_key(worktree),
-                "start_head": info["head"], "model": model,
-                "fallback_model": fallback_model, "effort": effort}
+        res = {"task_id": task_id, "state": "queued", "worktree_key": normalize_key(worktree),
+               "start_head": info["head"], "model": model,
+               "fallback_model": fallback_model}
+        res.update(executors.public_effort_fields(eff))
+        # 不支持/未确认时明确写出，且这单绝不会执行 CLI（见 run_task）。
+        res["will_execute_cli"] = eff["effort_status"] not in ("unsupported", "not_confirmed")
+        return res
 
     # ------------------------------------------------------------------- claim
     def _cleanup_orphan_locks(self, con) -> None:
@@ -216,8 +239,13 @@ class Core:
         cli_version: str | None = None,
         log_path: str | None = None,
         suggested_model: str | None = None,
+        effort: dict | None = None,
     ) -> dict:
-        """原子收口：回执 + 任务终态 + 待发送通知在同一事务内落库，然后才发通知。"""
+        """原子收口：回执 + 任务终态 + 待发送通知在同一事务内落库，然后才发通知。
+
+        effort 由 run_task 在 CLI 执行后确认过；没传就按「CLI 未确认」处理，
+        绝不把请求档位直接写成实际生效档位。
+        """
         eid = event_id_for(task_id)
         ended = now()
         with self.store.transaction() as con:
@@ -228,6 +256,8 @@ class Core:
                 old = con.execute("SELECT payload_json FROM receipts WHERE event_id=?", (eid,)).fetchone()
                 return json.loads(old["payload_json"]) if old else {"event_id": eid}
 
+            eff = effort or self._effort_from_task(t)
+            effort_cols = self._effort_cols(eff)
             # 白名单回执：绝不含任务正文、日志、Token、环境变量。
             payload = {
                 "schema_version": 1,
@@ -242,8 +272,9 @@ class Core:
                 "reason": short_reason(reason),
                 "model": t["model"] or None,
                 "suggested_model": suggested_model or t["suggested_model"] or None,
-                "effort": t["effort"] or None,
             }
+            # 请求的等级 / 实际确认的等级分开记；effort 是旧字段的兼容别名。
+            payload.update(executors.public_effort_fields(eff))
             con.execute(
                 """INSERT OR IGNORE INTO receipts
                 (event_id, task_id, executor, branch, commit_sha, result, ended_at, reason, created_at, payload_json)
@@ -264,11 +295,12 @@ class Core:
             con.execute(
                 """UPDATE tasks SET state=?, result=?, reason=?, ended_at=?, commit_sha=?,
                    new_commits=?, cli_exit_code=?, cli_version=?, log_path=?, receipt_event_id=?,
-                   suggested_model=?
+                   suggested_model=?,
+                   effort=?, requested_effort=?, confirmed_effort=?, effort_status=?, effort_note=?
                    WHERE id=?""",
                 (state, state, short_reason(reason), ended, commit_sha, int(new_commits or 0),
                  cli_exit_code, cli_version, log_path, eid,
-                 suggested_model or t["suggested_model"], task_id),
+                 suggested_model or t["suggested_model"], *effort_cols, task_id),
             )
             con.execute("DELETE FROM worktree_locks WHERE task_id=?", (task_id,))
 
@@ -436,12 +468,19 @@ class Core:
             return self.finalize(task_id, "failed", "noninteractive_flags_unsupported",
                                  cli_version=info.get("version", ""))
         version = str(info.get("version", ""))
+        # 执行前再核一次 CLI 原生能力：不支持/无法确认就不调用 CLI，
+        # 明确收口为 failed 并写「不支持」回执；不换模型、不往提示词里塞档位。
+        eff = self._resolve_effort(executor, task.get("requested_effort"), info=info)
+        if eff["effort_status"] in ("unsupported", "not_confirmed"):
+            return self.finalize(
+                task_id, "failed", "effort_%s_cli_not_executed" % eff["effort_status"],
+                cli_version=version, effort=eff)
         prompt = executors.build_prompt(task)
         try:
             argv, via_stdin = executors.build_argv(
                 self.cfg, executor, prompt,
                 model=task.get("model"), fallback_model=task.get("fallback_model"),
-                effort=task.get("effort"),
+                effort=eff["requested_effort"] if eff["effort_status"] == "native_supported" else None,
             )
         except Exception as e:
             return self.finalize(task_id, "failed", "argv_rejected:" + short_reason(str(e), 100),
@@ -523,11 +562,15 @@ class Core:
             state = "succeeded"
             reason = "delivery_verified" if delivery.get("require_commit") else "cli_completed"
 
+        # 只有 CLI 真的跑完、没被认证/额度/权限等阻塞且没拒绝原生参数，
+        # 才写「实际确认的等级」；其余一律不虚报。
+        cli_completed = (rc == 0 and not timed_out and not cancelled and not blocked)
+        eff_confirmed = executors.confirm_effort(eff, text, rc, cli_completed)
         receipt = self.finalize(
             task_id, state, reason,
             commit_sha=dc["commit_sha"], new_commits=dc["new_commits"],
             cli_exit_code=rc, cli_version=version, log_path=str(log_path),
-            suggested_model=suggested,
+            suggested_model=suggested, effort=eff_confirmed,
         )
         if state == "model_quota_exceeded":
             self._maybe_auto_switch(task, suggested)
@@ -715,9 +758,10 @@ class Core:
             "reason": "simulated_test_receipt_no_cli_executed",
             "model": None,
             "suggested_model": None,
-            "effort": None,
             "test": True,
         }
+        payload.update(executors.public_effort_fields(
+            executors.resolve_effort({}, None, None)))
         body, machine = ad.build_comment(payload)
         info = {
             "mode": "dry_run",
@@ -790,6 +834,9 @@ class Core:
         for name in names:
             p = executors.probe(self.cfg, name, with_models=True)
             quota = p.get("quota") or []
+            levels, source = executors.effort_levels(self.cfg["executors"][name], p)
+            flag_supported = bool(p.get("effort_flag_supported")) and bool(
+                self.cfg["executors"][name].get("effort_flag"))
             out[name] = {
                 "version": p.get("version"),
                 "available": bool(p.get("available")),
@@ -799,6 +846,12 @@ class Core:
                 "supported_efforts": list(self.cfg["executors"][name].get("supported_efforts") or []),
                 "effort_flag": self.cfg["executors"][name].get("effort_flag", "--effort"),
                 "effort_flag_supported": bool(p.get("effort_flag_supported")),
+                # 支持/不支持明确写出，不把「没探测到」含糊带过。
+                "supports_effort": bool(flag_supported and levels),
+                "effort_support_label": ("支持（CLI 原生参数）" if flag_supported and levels
+                                         else "不支持" if not flag_supported else "未确认"),
+                "effort_levels": levels,
+                "effort_levels_source": source,
                 "quota": quota,
                 "low_quota_groups": [q["group"] for q in quota
                                      if q["remaining_pct"] <= threshold],
@@ -827,11 +880,11 @@ class Core:
         mid = str(model).strip() if model else ""
         if not mid:
             raise ValueError("缺少 --model")
-        # 不给 --effort 时继承原单；给空串以外的值才覆盖并校验。
-        new_effort = (str(effort).strip().lower() if effort is not None
-                      else (t["effort"] or None))
-        if effort is not None:
-            self._validate_effort(t["executor"], new_effort)
+        # 不给 --effort 时继承原单「请求的等级」；新单同样待 CLI 执行后确认。
+        requested_effort = (str(effort).strip().lower() if effort is not None
+                            else (t["requested_effort"] or None))
+        eff = self._resolve_effort(t["executor"], requested_effort)
+        effort_cols = self._effort_cols(eff)
         new_id = str(new_task_id or (task_id + "--m" + short_id("")[:6]))
         root = t.get("parent_task_id") or t["id"]
         ts = now()
@@ -841,11 +894,12 @@ class Core:
                     """INSERT INTO tasks
                     (id, executor, repo, branch, base_sha, worktree, worktree_key,
                      spec, delivery_json, timeout_sec, state, created_at, attempt,
-                     model, fallback_model, parent_task_id, effort)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
+                     model, fallback_model, parent_task_id,
+                     effort, requested_effort, confirmed_effort, effort_status, effort_note)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)""",
                     (new_id, t["executor"], t["repo"], t["branch"], t["base_sha"],
                      t["worktree"], t["worktree_key"], t["spec"], t["delivery_json"],
-                     t["timeout_sec"], "queued", ts, mid, fallback_model, root, new_effort),
+                     t["timeout_sec"], "queued", ts, mid, fallback_model, root, *effort_cols),
                 )
             except Exception as e:
                 if "UNIQUE" in str(e).upper():
@@ -854,13 +908,15 @@ class Core:
             con.execute(
                 "INSERT OR IGNORE INTO events(event_id, task_id, kind, created_at, detail) VALUES (?,?,?,?,?)",
                 (short_id("model-switch-"), new_id, "model_switched", ts,
-                 short_reason("parent=%s model=%s effort=%s by=%s" %
-                              (task_id, mid, new_effort or "-", authorized_by), 160)),
+                 short_reason("parent=%s model=%s requested_effort=%s by=%s" %
+                              (task_id, mid, requested_effort or "-", authorized_by), 160)),
             )
-        return {"task_id": new_id, "parent_task_id": root, "state": "queued",
-                "model": mid, "effort": new_effort, "executor": t["executor"],
-                "authorized_by": str(authorized_by).strip(),
-                "note": "新任务只入队，不自动执行；原任务状态/回执/通知保持不变"}
+        res = {"task_id": new_id, "parent_task_id": root, "state": "queued",
+               "model": mid, "executor": t["executor"],
+               "authorized_by": str(authorized_by).strip(),
+               "note": "新任务只入队，不自动执行；原任务状态/回执/通知保持不变"}
+        res.update(executors.public_effort_fields(eff))
+        return res
 
     def doctor(self, executor: str | None = None, probe_github: bool = False,
                list_models: bool = False) -> dict:

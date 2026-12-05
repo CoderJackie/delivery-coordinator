@@ -31,8 +31,8 @@ DEFAULT_CONFIG: dict = {
             "supports_fallback_model": True,
             "models_command": [],      # 模型 ID 从 --help 的 --model 行解析
             "quota_command": [],
-            # 思考等级：codebuddy --help 列出 6 档（含 minimal）
-            "effort": None,
+            # 思考等级只按单指定（submit --effort，可不填），没有执行器级默认值。
+            # codebuddy --help 列出 6 档（含 minimal）。
             "effort_flag": "--effort",
             "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
         },
@@ -55,8 +55,7 @@ DEFAULT_CONFIG: dict = {
             "supports_fallback_model": False,
             "models_command": ["models"], # agy models：列出当前账号可用模型
             "quota_command": ["usage"],   # agy usage：按模型族给出剩余额度
-            # agy 1.5.25 --help 只有 5 档，没有 minimal；按单传 minimal 会被拒绝。
-            "effort": None,
+            # agy 1.5.25 --help 只有 5 档，没有 minimal；按单传 minimal 会标为不支持。
             "effort_flag": "--effort",
             "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
         },
@@ -246,6 +245,13 @@ def load_config(path: str | None = None, state_dir: str | None = None) -> dict:
     for name, spec in cfg["executors"].items():
         if not spec.get("command"):
             raise ConfigError("执行器 %s 缺少 command" % name)
+        if spec.get("effort") is not None:
+            # 不静默忽略旧配置：思考等级改为「按单指定、可不填」，隐藏默认会造成
+            # 「请求的等级」和「实际确认的等级」对不上。
+            raise ConfigError(
+                "executors.%s.effort 已废弃：思考等级只按单用 submit --effort 指定（可不填）；"
+                "请删除该默认档位，避免工具悄悄给没填的单注入参数" % name
+            )
         if spec.get("prompt_via", "argv") not in ("argv", "stdin", "attached"):
             raise ConfigError(
                 "执行器 %s 的 prompt_via 必须是 argv / stdin / attached 之一" % name

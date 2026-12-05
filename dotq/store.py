@@ -45,7 +45,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     fallback_model  TEXT,
     parent_task_id  TEXT,
     suggested_model TEXT,
-    effort          TEXT
+    effort          TEXT,             -- 旧字段：兼容别名，等于 confirmed_effort
+    requested_effort TEXT,           -- 请求的等级（按单 --effort；未填为 NULL）
+    confirmed_effort TEXT,           -- 实际确认的等级（不支持/未确认为 NULL）
+    effort_status   TEXT,            -- not_requested | native_supported | unsupported | not_confirmed
+    effort_note     TEXT             -- 判定依据，说明为何支持/不支持/未确认
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, created_at);
 CREATE TABLE IF NOT EXISTS worktree_locks (
@@ -135,7 +139,9 @@ class Store:
             for name, decl in (
                 ("model", "TEXT"), ("fallback_model", "TEXT"),
                 ("parent_task_id", "TEXT"), ("suggested_model", "TEXT"),
-                ("effort", "TEXT"),
+                ("effort", "TEXT"), ("requested_effort", "TEXT"),
+                ("confirmed_effort", "TEXT"), ("effort_status", "TEXT"),
+                ("effort_note", "TEXT"),
             ):
                 if name not in tcols:
                     con.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (name, decl))

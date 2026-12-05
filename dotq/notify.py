@@ -314,6 +314,30 @@ class GithubPrCommentAdapter(BaseAdapter):
     # ------------------------------------------------------------------ 评论体
     def build_comment(self, payload: dict) -> tuple[str, dict]:
         """固定前缀 + 单行 JSON。绝不含日志、提示词、凭据、本机路径。"""
+        if "effort_status" in payload:
+            eff_pub = {
+                "requested_effort": (_clean_public(payload["requested_effort"])
+                                     if payload.get("requested_effort") else None),
+                "confirmed_effort": (_clean_public(payload["confirmed_effort"])
+                                     if payload.get("confirmed_effort") else None),
+                "effort_status": (_clean_public(payload["effort_status"])
+                                  if payload.get("effort_status") else "not_requested"),
+                "effort_label": (_clean_public(payload["effort_label"])
+                                 if payload.get("effort_label") else "未请求"),
+                "effort_note": (_clean_public(payload["effort_note"])
+                                if payload.get("effort_note") else None),
+                "effort": _clean_public(payload["effort"]) if payload.get("effort") else None,
+            }
+        else:
+            # 旧版本地回执只有 effort：不冒充「已确认」，只保留兼容别名。
+            eff_pub = {
+                "requested_effort": None,
+                "confirmed_effort": None,
+                "effort_status": "not_confirmed",
+                "effort_label": "未确认",
+                "effort_note": "旧版回执未区分请求的等级与实际确认的等级",
+                "effort": (_clean_public(payload["effort"]) if payload.get("effort") else None),
+            }
         machine = {
             "schema_version": 1,
             "event_id": _clean_public(payload.get("event_id")),
@@ -327,8 +351,8 @@ class GithubPrCommentAdapter(BaseAdapter):
             "model": _clean_public(payload["model"]) if payload.get("model") else None,
             "suggested_model": (_clean_public(payload["suggested_model"])
                                 if payload.get("suggested_model") else None),
-            "effort": _clean_public(payload["effort"]) if payload.get("effort") else None,
         }
+        machine.update(eff_pub)
         if payload.get("test"):
             machine["test"] = True
         return self.prefix + "\n" + json.dumps(

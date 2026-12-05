@@ -1,5 +1,5 @@
 {
-  "_comment": "示例配置：不含任何真实目录、项目、账号或 Token 明文。auth.token_file 只填凭据文件路径，Token 内容绝不写进本文件。agy 1.5.25 的 --print 会吞掉下一个参数，故用 prompt_via=attached（--print=<prompt>）；旧版 agy 可改回 argv。思考等级按单用 submit --effort 指定，档位按执行器在 supported_efforts 里声明（agy 无 minimal）；用一等公民参数时不要再往 extra_args 里手写 --effort。",
+  "_comment": "示例配置：不含任何真实目录、项目、账号或 Token 明文。auth.token_file 只填凭据文件路径，Token 内容绝不写进本文件。agy 1.5.25 的 --print 会吞掉下一个参数，故用 prompt_via=attached（--print=<prompt>）；旧版 agy 可改回 argv。思考等级只按单用 submit --effort 指定、可不填，没有执行器级默认档位；档位优先按 CLI --help 实解析，其次用 supported_efforts 声明（agy 无 minimal）；不支持会明确显示「不支持」，不换模型、不改提示词；不要再往 extra_args 里手写 --effort。",
   "state_dir": null,
   "executors": {
     "codebuddy": {
@@ -19,7 +19,6 @@
       "supports_fallback_model": true,
       "models_command": [],
       "quota_command": [],
-      "effort": null,
       "effort_flag": "--effort",
       "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]
     },
@@ -40,7 +39,6 @@
       "supports_fallback_model": false,
       "models_command": ["models"],
       "quota_command": ["usage"],
-      "effort": null,
       "effort_flag": "--effort",
       "supported_efforts": ["low", "medium", "high", "xhigh", "max"]
     }
@@ -75,7 +73,6 @@
         "_note": "token_file 只填本机 PAT 文件路径（如 ~/.ssh/.github_pat），绝不把 Token 明文写进配置；文件内容只在内存读取。",
         "method": "token_file",
         "token_file": "~/.ssh/.github_pat",
-        "gh_command": "gh",
         "gh_command": "gh",
         "env_var": "DOTQ_GITHUB_TOKEN",
         "command": null,

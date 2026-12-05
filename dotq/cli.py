@@ -44,7 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model", help="按单指定模型 ID（覆盖执行器配置）")
     s.add_argument("--fallback-model",
                    help="过载时由 CLI 在同一次执行内切换到的备用模型（仅支持的 CLI，不是工具重跑）")
-    s.add_argument("--effort", help="按单指定思考等级（如 low/medium/high/xhigh/max；codebuddy 另有 minimal）")
+    s.add_argument("--effort",
+                   help="按单指定思考等级，可不填（如 low/medium/high/xhigh/max；codebuddy 另有 minimal）。"
+                        "CLI 原生支持才用原生参数；不支持会明确显示「不支持」，不换模型、不改提示词")
     s.add_argument("--timeout", type=float, help="超时秒数（默认取配置）")
     s.add_argument("--create-worktree", action="store_true", help="worktree 不存在时显式创建（默认不创建）")
     s.add_argument("--json", action="store_true")
@@ -97,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--task-id", required=True)
     sm.add_argument("--model", required=True, help="要切换到的模型 ID")
     sm.add_argument("--fallback-model", help="可选：给新单配置 CLI 内置备用模型")
-    sm.add_argument("--effort", help="可选：覆盖新单思考等级；不填则继承原单")
+    sm.add_argument("--effort", help="可选：覆盖新单请求的思考等级；不填则继承原单")
     sm.add_argument("--new-task-id", help="新任务 ID；不填自动生成")
     sm.add_argument("--authorized-by", required=True,
                     help="授权人/授权说明（重新执行代码任务必须明确授权）")
@@ -151,7 +153,15 @@ def main(argv: list[str] | None = None) -> int:
                 "model": args.model, "fallback_model": args.fallback_model,
                 "effort": args.effort,
             })
-            out(res, args.json, "已派单：%s  state=queued" % res["task_id"])
+            human = "已派单：%s  state=queued" % res["task_id"]
+            human += ("\n思考等级：请求=%s  实际确认=%s  状态=%s" %
+                      (res.get("requested_effort") or "未填",
+                       res.get("confirmed_effort") or "待执行确认",
+                       res.get("effort_label")))
+            if not res.get("will_execute_cli", True):
+                human += "\n注意：%s；本单不会执行 CLI（不换模型、不改提示词）" % (
+                    res.get("effort_note") or "")
+            out(res, args.json, human)
 
         elif args.command == "worker":
             res = core.worker(once=args.once, max_parallel=args.max_parallel,
@@ -174,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
                 print("  执行完成=%s  通知发送成功=%s  Dot 已收到=%s" %
                       (res["stages"]["execution_finished_at"],
                        res["stages"]["notify_sent_at"], res["stages"]["dot_acked_at"]))
+                print("  思考等级：请求=%s  实际确认=%s  状态=%s" %
+                      (t.get("requested_effort") or "未填",
+                       t.get("confirmed_effort") or "无",
+                       t.get("effort_label") or "未请求"))
+                if t.get("effort_note"):
+                    print("  依据：%s" % t["effort_note"])
             else:
                 print("状态目录：%s   通知适配器：%s" % (res["state_dir"], res["notify_adapter"]))
                 print("任务数：%d  待发送通知：%d  Dot 已确认：%d" %
@@ -191,6 +207,10 @@ def main(argv: list[str] | None = None) -> int:
                 for t in rows:
                     print("%-16s %-12s %-18s %-14s %s" %
                           (t["id"], t["executor"], t["state"], t["result"] or "-", t["reason"] or ""))
+                    if t.get("requested_effort"):
+                        print("    思考等级：请求=%s 实际确认=%s 状态=%s" %
+                              (t["requested_effort"], t.get("confirmed_effort") or "无",
+                               t.get("effort_label")))
                 print("共 %d 条" % len(rows))
 
         elif args.command == "cancel":
@@ -246,9 +266,10 @@ def main(argv: list[str] | None = None) -> int:
                     print("%-12s 可用=%s  CLI 内置备用模型=%s  模型数=%d" %
                           (name, m["available"], m["supports_fallback_model"],
                            len(m["available_models"])))
-                    efforts = m.get("available_efforts") or m.get("supported_efforts") or []
-                    print("   思考等级 %s：%s" %
-                          (m.get("effort_flag"), ", ".join(efforts) or "-"))
+                    efforts = m.get("effort_levels") or []
+                    print("   思考等级 %s：%s  原生支持=%s  档位=%s" %
+                          (m.get("effort_flag"), m.get("effort_support_label"),
+                           m.get("supports_effort"), ", ".join(efforts) or "-"))
                     for mid in m["available_models"][:20]:
                         print("   ", mid)
                     for q in m["quota"]:
@@ -287,9 +308,10 @@ def main(argv: list[str] | None = None) -> int:
                         print("模型 %-10s 清单=%s  CLI 内置备用=%s" %
                               (name, ",".join(m["available_models"][:8]) or "-",
                                m["supports_fallback_model"]))
-                        efforts = m.get("available_efforts") or m.get("supported_efforts") or []
-                        print("       思考等级 %s：%s" %
-                              (m.get("effort_flag"), ", ".join(efforts) or "-"))
+                        efforts = m.get("effort_levels") or []
+                        print("       思考等级 %s：%s  档位=%s" %
+                              (m.get("effort_flag"), m.get("effort_support_label"),
+                               ", ".join(efforts) or "-"))
         return 0
     except (ValueError, OSError, RuntimeError) as e:
         print("错误：%s" % short_reason(str(e), 300), file=sys.stderr)

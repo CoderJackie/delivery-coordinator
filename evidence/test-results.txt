@@ -1,11 +1,20 @@
-test_config_default_effort_is_recorded (test_dotq.TestEffortSupport.test_config_default_effort_is_recorded) ... ok
-test_effort_reaches_cli_receipt_and_comment (test_dotq.TestEffortSupport.test_effort_reaches_cli_receipt_and_comment) ... ok
+test_blocked_run_does_not_claim_confirmed_effort (test_dotq.TestEffortSupport.test_blocked_run_does_not_claim_confirmed_effort) ... ok
+test_cancel_does_not_claim_confirmed_effort (test_dotq.TestEffortSupport.test_cancel_does_not_claim_confirmed_effort) ... ok
+test_cli_help_levels_are_authoritative_over_config (test_dotq.TestEffortSupport.test_cli_help_levels_are_authoritative_over_config) ... ok
+test_cli_rejected_effort_is_marked_unsupported (test_dotq.TestEffortSupport.test_cli_rejected_effort_is_marked_unsupported) ... ok
+test_cli_reported_effort_is_used_as_confirmed (test_dotq.TestEffortSupport.test_cli_reported_effort_is_used_as_confirmed) ... ok
+test_cli_without_effort_flag_shows_unsupported (test_dotq.TestEffortSupport.test_cli_without_effort_flag_shows_unsupported) ... ok
+test_config_default_effort_is_deprecated (test_dotq.TestEffortSupport.test_config_default_effort_is_deprecated) ... ok
 test_extra_args_effort_deduplicated (test_dotq.TestEffortSupport.test_extra_args_effort_deduplicated) ... ok
-test_invalid_effort_rejected_per_executor (test_dotq.TestEffortSupport.test_invalid_effort_rejected_per_executor) ... ok
-test_missing_effort_flag_blocks (test_dotq.TestEffortSupport.test_missing_effort_flag_blocks) ... ok
+test_minimal_supported_only_on_codebuddy (test_dotq.TestEffortSupport.test_minimal_supported_only_on_codebuddy) ... ok
+test_missing_effort_flag_shows_unsupported (test_dotq.TestEffortSupport.test_missing_effort_flag_shows_unsupported) ... ok
 test_models_and_doctor_list_efforts_readonly (test_dotq.TestEffortSupport.test_models_and_doctor_list_efforts_readonly) ... ok
+test_native_effort_requested_then_confirmed (test_dotq.TestEffortSupport.test_native_effort_requested_then_confirmed) ... ok
+test_no_effort_request_is_not_injected (test_dotq.TestEffortSupport.test_no_effort_request_is_not_injected) ... ok
+test_no_level_list_shows_unconfirmed (test_dotq.TestEffortSupport.test_no_level_list_shows_unconfirmed) ... ok
 test_parse_help_efforts (test_dotq.TestEffortSupport.test_parse_help_efforts) ... ok
-test_switch_model_inherits_and_overrides_effort (test_dotq.TestEffortSupport.test_switch_model_inherits_and_overrides_effort) ... ok
+test_switch_model_inherits_and_overrides_requested_effort (test_dotq.TestEffortSupport.test_switch_model_inherits_and_overrides_requested_effort) ... ok
+test_unsupported_never_switches_model_or_touches_prompt (test_dotq.TestEffortSupport.test_unsupported_never_switches_model_or_touches_prompt) ... ok
 test_agy_attached_prompt_shape_and_no_log_leak (test_dotq.TestExecution.test_agy_attached_prompt_shape_and_no_log_leak) ... ok
 test_attached_prompt_not_written_to_log (test_dotq.TestExecution.test_attached_prompt_not_written_to_log) ... ok
 test_blocked_states_not_logged_in_and_permission (test_dotq.TestExecution.test_blocked_states_not_logged_in_and_permission) ... ok
@@ -53,9 +62,9 @@ test_token_file_expands_env_var (test_dotq.TestTokenFileAuth.test_token_file_exp
 test_token_file_missing_defers_to_local_queue (test_dotq.TestTokenFileAuth.test_token_file_missing_defers_to_local_queue) ... ok
 
 ----------------------------------------------------------------------
-Ran 52 tests in 110.785s
+Ran 61 tests in 134.570s
 
 OK
 
 === 汇总 ===
-运行用例: 52  成功: 52  失败: 0  错误: 0  跳过: 0
+运行用例: 61  成功: 61  失败: 0  错误: 0  跳过: 0

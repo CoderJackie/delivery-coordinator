@@ -1,6 +1,6 @@
 {
   "trial_type": "tool_mediated_real_agy_dispatch",
-  "performed_at_local": "2026-12-06 00:45:17+0800",
+  "performed_at_local": "2026-12-06 01:09:34+0800",
   "extra_path_used": "D:\\AI\\agy-cli",
   "executor": "agy",
   "prompt_via": "attached",
@@ -10,18 +10,46 @@
   "project_files_modified": false,
   "submit_rc": 0,
   "worker_rc": 0,
-  "duration_sec": 26.88,
+  "unsupported_submit_rc": 0,
+  "unsupported_worker_rc": 0,
+  "duration_sec": 35.17,
   "task_state": "succeeded",
   "task_effort": "low",
   "receipt_effort": "low",
   "effort_in_log": true,
+  "effort": {
+    "requested_effort": "low",
+    "confirmed_effort": "low",
+    "effort_status": "native_supported",
+    "effort_label": "支持（CLI 原生参数）",
+    "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+    "receipt_requested_effort": "low",
+    "receipt_confirmed_effort": "low",
+    "receipt_effort_label": "支持（CLI 原生参数）"
+  },
+  "unsupported_case": {
+    "task_state": "failed",
+    "reason": "effort_unsupported_cli_not_executed",
+    "cli_exit_code": null,
+    "cli_not_called": true,
+    "effort": {
+      "requested_effort": "minimal",
+      "confirmed_effort": null,
+      "effort_status": "unsupported",
+      "effort_label": "不支持",
+      "effort_note": "档位 minimal 不在原生档位清单（low, medium, high, xhigh, max）里；不换模型、不改提示词",
+      "receipt_requested_effort": "minimal",
+      "receipt_confirmed_effort": null,
+      "receipt_effort_label": "不支持"
+    }
+  },
   "cli_exit_code": 0,
   "cli_version": "1.5.25",
   "reason": "cli_completed",
   "commit_sha": null,
   "stages": {
-    "local_receipt_saved_at": "2026-12-06T00:45:17+08:00",
-    "execution_finished_at": "2026-12-06T00:45:17+08:00",
+    "local_receipt_saved_at": "2026-12-06T01:09:23+08:00",
+    "execution_finished_at": "2026-12-06T01:09:23+08:00",
     "notify_sent_at": null,
     "github_comment_accepted_at": null,
     "dot_acked_at": null
@@ -34,5 +62,5 @@
     "README.md"
   ],
   "worktree_unchanged": true,
-  "log_head": "[dotq] task=LIVE-AGY-1 executor=agy argv=agy --output-format json --mode plan --effort low --print=<prompt-omitted>\n{\"conversation_id\":\"3ba1550c-96af-4286-a966-6297f6f46c66\",\"status\":\"SUCCESS\",\"response\":\"OK\\n\",\"duration_seconds\":4.8987333,\"num_turns\":1,\"usage\":{\"input_tokens\":10582,\"output_tokens\":61,\"thinking_tokens\":59,\"cache_read_tokens\":0,\"total_tokens\":10643}}\n"
+  "log_head": "[dotq] task=LIVE-AGY-1 executor=agy argv=agy --output-format json --mode plan --effort low --print=<prompt-omitted>\n{\"conversation_id\":\"46662315-359f-4758-809b-d9687316e177\",\"status\":\"SUCCESS\",\"response\":\"OK\\n\",\"duration_seconds\":3.38199,\"num_turns\":1,\"usage\":{\"input_tokens\":2054,\"output_tokens\":49,\"thinking_tokens\":47,\"cache_read_tokens\":8525,\"total_tokens\":2103}}\n"
 }
