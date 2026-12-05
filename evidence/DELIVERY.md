@@ -4,7 +4,9 @@
 
 - 主提交（工具代码 + 中文 README + 测试 + 证据）：**`d27437e4482fb5c08b05e8db16c0db1cb9f2499c`**
 - 第一笔交付记录：`09fd5600e471bf7c36551da9b6cfc28b7616e307`
-- **第二轮增量（`token_file` 认证 + 真实 PAT 只读核实）：`0401edef9a0e317f979084c87432d7f6a5ba0da2`**
+- 第二轮（`token_file` 认证 + 真实 PAT 只读核实）：`0401edef9a0e317f979084c87432d7f6a5ba0da2`
+- 第三轮记录更新：`4dfa0e80b3d18bfd6a56310504a787b9c357456d`
+- **第四轮（按单指定模型 + 模型限量处理）：`00810899badf1f4be0cd5bd630c5c8545e4ac862`**
 - 本文件所在提交为上述增量之后的一笔记录更新。
 - 分支：`feat/dot-dispatch-cli`；仓库：`CoderJackie/delivery-coordinator`。
 - 独立开发目录（worktree）：`E:\Project\dot-dispatch-cli`。
@@ -12,39 +14,50 @@
 
 ## 离线测试结果
 
-`py -3 tests/run_tests.py` → **34 个用例全部通过，0 失败 / 0 错误**（完整输出见 `evidence/test-results.txt`）。
+`py -3 tests/run_tests.py` → **44 个用例全部通过，0 失败 / 0 错误**（完整输出见 `evidence/test-results.txt`）。
 
-覆盖：两个执行器各成功/失败/额度阻塞、未登录与权限不足、同 worktree 互斥、不同 worktree 并行、`agy 1.5.25` 的 `--print=<prompt>` 附加式与日志脱敏、超时、`require_commit` 交付核验、取消、进程中断恢复、非零退出不重跑、评论体机器可读性、评论 ID/链接/发送账号、三阶段严格区分、四种终态都发评论、重复评论去重（含别的账号同 event_id 不算本账号已发）、网络断线补发、响应丢失后查重找回评论 ID、补发不重跑 CLI、未配置目标只留待发送回执、`test-comment` dry-run 零请求、缺 PR/授权即拒绝、离线真发一条模拟回执并可去重、配置文件写 Token 被拒绝。
+覆盖：两个执行器各成功/失败/额度阻塞、未登录与权限不足、同 worktree 互斥、不同 worktree 并行、`agy 1.5.25` 的 `--print=<prompt>` 附加式与日志脱敏、超时、`require_commit` 交付核验、取消、进程中断恢复、非零退出不重跑、评论体机器可读性、评论 ID/链接/发送账号、三阶段严格区分、四种终态都发评论、重复评论去重、网络断线补发、响应丢失后查重找回评论 ID、补发不重跑 CLI、未配置目标只留待发送回执、`test-comment` dry-run 零请求、缺 PR/授权即拒绝、配置文件写 Token 被拒绝、`token_file` 认证 7 项。
 
-第二轮新增 7 个 `token_file` 用例：带注释行的凭据文件仍能读、Token 不落任何状态/配置/评论文件、凭据文件缺失时只留待发送回执、配置拒绝明文 Token 与缺路径、环境变量展开、`doctor --probe-github` 只读且零写操作、响应丢失后用 `token_file` 补发找回评论且不重跑 CLI。
+第四轮新增 10 项模型用例：按单 `--model` 进入命令/台账/回执/评论、无效 ID 被拒、`--fallback-model` 只对支持的 CLI 注入、`models` 只读列清单与额度、`model_quota_exceeded` 独立成态并给出建议模型、默认不自动重跑、`switch-model` 建关联新单且原单保留（命令本身不执行 CLI）、自动切换仅在显式开启时入队且受 `max_auto_switches` 限制、额度解析、401 优先于模型限量。
 
-测试用 `tests/fake_cli.py` 与 `tests/fake_github_server.py`（本地假 GitHub REST，仅复刻接口形状，不代表真实 GitHub）。
+测试用 `tests/fake_cli.py` 与 `tests/fake_github_server.py`（本地假 CLI / 假 GitHub REST，仅复刻接口形状，不代表真实服务）。
+
+## 模型支持与限量处理（第四轮）
+
+两个 CLI 都原生支持 `--model`；工具新增按单 `--model` / `--fallback-model`，模型 ID 写入任务台账、本地回执与 PR 评论。`submit` 用 CLI 自己列出的清单校验 ID，拿不到清单则放行、不臆造。
+
+**「模型用到一定量就中断」的三层解法**（前提：CLI 失败不擅自重跑代码任务）：
+
+1. **派单前避开**：`dotq models --json` 只读列出可用模型与 `agy usage` 的按族剩余额度，标出 `low_quota_groups`。
+2. **CLI 内部切换（推荐，不产生第二次执行）**：`codebuddy` 原生 `--fallback-model <备用ID>`，在默认模型过载时于**同一次 `--print` 执行内**自动切换；工具只在 `supports_fallback_model=true` 时注入，`agy` 不支持。
+3. **事后显式换模型**：输出里出现「模型限量 / 请切换模型」等归为独立阻塞态 `model_quota_exceeded`（区别于账号级 `quota_exceeded`），关键词可配置、不硬编码某个 CLI 的确切报错；只有报错中的 ID 命中已知清单才写 `suggested_model`。任务收口后照常发回执评论，但**默认不重跑**。`switch-model --task-id X --model Y --authorized-by ...` 创建一条关联新单（`parent_task_id`、新 `event_id`）并入队，原任务状态/回执/评论原样保留；命令本身不执行任何 CLI。
+
+`models.auto_switch_on_model_quota` 默认 `false`；显式开启后也只是自动创建一条新的排队任务（配置备用链优先于 CLI 建议模型），受 `max_auto_switches` 限制，每次写 `model_switched` 事件。这是配置授权，不是「擅自重跑」。
 
 ## 真实验证结果（如实记录）
 
 | 项 | 结果 |
 |---|---|
 | `codebuddy 2.170.0` | 空临时目录、`-p --output-format json --tools "" --max-turns 1 --no-session-persistence`；退出码 0，但 stderr `401 Authentication required` → **未登录**；目录前后均为空。 |
-| `agy 1.5.25` | 使用方重装到 `D:\AI\agy-cli` 并置于用户 PATH 首位；以 `DOTQ_EXTRA_PATH` 显式补路径重测：`--output-format json --mode plan --print=<prompt>`，退出码 0，`status: SUCCESS` / `response: OK` → **已登录可用**；目录前后均为空。 |
-| 参数兼容 | 旧写法 `agy --print --output-format json <prompt>` 在 1.5.25 上退出码 2（`--print` 吞掉 `--output-format`）。工具默认已改为 `prompt_via=attached`，并提供 `argv` / `stdin` 开关兼容旧版。 |
-| 工具链路级试单 | `evidence/live-agy-dispatch.json`：dotq 自行组装命令调用真实 agy，任务 `succeeded`、退出码 0、worktree 文件前后一致、日志 `--print=<prompt-omitted>`、通知按 `adapter=null` 停在 `pending`。 |
-| **GitHub 凭据只读核实** | `evidence/github-auth-probe.json`（由 `py -3 evidence/github_auth_probe.py` 生成）：使用方提供的本机 `~/.ssh/.github_pat`，`auth.method=token_file`，`doctor --probe-github` 的 `GET /user` 返回 **200**，发送账号 **`CoderJackie`**，classic PAT（21 个 scope）。**只读，未创建/修改任何 GitHub 对象，未输出 Token**；仓库内文件经扫描确认真实 PAT 泄漏计数为 0。 |
-| 权限告警 | 该 PAT 含 `repo`、`workflow`、`delete_repo`、`admin:org` 等，远超「发一条 PR 评论」所需。建议换成只对该私有仓库有 `Issues: write` / `Pull requests: write` 的 fine-grained token。工具不修改凭据、不调整权限。 |
-| 现存开放 PR（只读） | `GET /search/issues?q=is:pr is:open author:CoderJackie` 只找到 2 个 2015/2016 年的公开仓库 PR，**没有可用的私有测试 PR**。工具未创建仓库或 PR。 |
+| `agy 1.5.25` | 使用方重装到 `D:\AI\agy-cli` 并置于用户 PATH 首位；`--output-format json --mode plan --print=<prompt>`，退出码 0，`status: SUCCESS` / `response: OK` → **已登录可用**；目录前后均为空。 |
+| 参数兼容 | 旧写法 `agy --print --output-format json <prompt>` 在 1.5.25 上退出码 2。工具默认 `prompt_via=attached`，并提供 `argv` / `stdin` 开关。 |
+| 工具链路级试单 | `evidence/live-agy-dispatch.json`：dotq 自行组装命令调用真实 agy，`succeeded`、worktree 前后文件清单一致、日志 `--print=<prompt-omitted>`。 |
+| GitHub 凭据只读核实 | `evidence/github-auth-probe.json`：本机 `~/.ssh/.github_pat`，`GET /user` **200**，发送账号 **`CoderJackie`**，classic PAT（21 个 scope，宽权限建议收窄）。未创建/修改任何 GitHub 对象，未输出 Token；仓库内真实 PAT 泄漏计数为 0。 |
+| **模型与额度只读核实** | `evidence/models-live.json`：`models --json` 只跑 `--help` / `agy models` / `agy usage`。`codebuddy 2.170.0` **17 个模型、支持 `--fallback-model`**；`agy 1.5.25` **20 个模型、不支持 fallback**，且 **Gemini Models 周额度仅剩 4~5%**（低额度告警）、Claude/GPT 周额度 50%。未调用任何模型、未写入任何 GitHub 对象。 |
+| 现存开放 PR（只读） | 只有 2 个 2015/2016 年的公开仓库 PR，**没有可用的私有测试 PR**；工具未创建仓库或 PR。 |
 | 真实 GitHub 评论 | **未发送**：仍未提供明确指定的私有测试 PR 与授权。 |
 | Dot 唤醒 | **未验证**：事件触发器由使用方配置。 |
 
 ## Dot 需要监听 / 提供（用于真实验证）
 
 1. 监听位置：**私有仓库 `owner/repo` + 固定 PR 编号**（本轮仍未提供，配置里保持为空，不会默认发到餐饮仓库）。
-2. 发送账号：**已确定为 `CoderJackie`**；凭据用 `auth.method=token_file` + `auth.token_file=<凭据文件路径>`，`sender_login` 可不填（工具自动用 `GET /user` 解析）。
-3. 触发器条件建议：评论作者 = `CoderJackie`、正文首行 `[DOT-JOB-RESULT v1]`、解析第二行 JSON、按 `event_id` 去重后核对 `status` / `commit_sha`。
+2. 发送账号：**`CoderJackie`**；`auth.method=token_file`，`sender_login` 可不填。
+3. 触发器条件建议：评论作者 = `CoderJackie`、正文首行 `[DOT-JOB-RESULT v1]`、解析第二行 JSON、按 `event_id` 去重后核对 `status` / `commit_sha` / `model`。
 4. 试发命令：给出私有测试 PR 与授权后运行
-   `dotq --config cfg.json test-comment --pr <N> --owner <O> --repo <R> --confirm-live-send --authorized-by "<授权说明>" --json`，
-   用返回的 `event_id`、`github_comment_id`、`github_comment_url` 验证 Dot 是否真能唤醒。
-5. **本轮没有试发事件 ID，也没有评论链接**：`evidence/test-comment-dry-run.json` 里的 `event_id` 仅为 dry-run 渲染值，不是真实评论。
+   `dotq --config cfg.json test-comment --pr <N> --owner <O> --repo <R> --confirm-live-send --authorized-by "<授权说明>" --json`。
+5. **本轮没有试发事件 ID，也没有评论链接**；dry-run 里的 `event_id` 只是渲染值。
 6. `codebuddy` 需自行正常登录（当前 401）；工具不自动登录。
 
 ## 三阶段口径
 
-`local_receipt_saved_at`（本地回执已保存）→ `github_comment_accepted_at`（GitHub 已收到评论）→ `dot_acked_at`（Dot 已收到，需显式 `ack --source <真实外部来源> --proof <凭据>`）。本地模拟、`null` 适配器、GitHub 201、以及「PAT 只读核实通过」都**不会**自动写第三项。
+`local_receipt_saved_at`（本地回执已保存）→ `github_comment_accepted_at`（GitHub 已收到评论）→ `dot_acked_at`（Dot 已收到，需显式 `ack --source <真实外部来源> --proof <凭据>`）。本地模拟、`null` 适配器、GitHub 201、PAT 只读核实、模型清单核实都**不会**自动写第三项。
