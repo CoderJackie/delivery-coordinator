@@ -352,7 +352,8 @@ class TestGithubNotify(Base):
         self.assertTrue(body.startswith(PREFIX + "\n"))
         machine = json.loads(body.split("\n", 1)[1])
         expected = {"schema_version", "event_id", "job_id", "executor", "status",
-                    "branch", "commit_sha", "ended_at", "reason"}
+                    "branch", "commit_sha", "ended_at", "reason",
+                    "model", "suggested_model"}
         self.assertEqual(set(machine), expected)
         self.assertEqual(machine["event_id"], event_id_for(tid))
         self.assertEqual(machine["job_id"], tid)
@@ -674,6 +675,179 @@ class TestTokenFileAuth(Base):
         self.assertIsNotNone(st2["stages"]["github_comment_accepted_at"])
         self.assertEqual(self.stats()["created_count"], 1, "补发不得产生第二条评论")
         self.assertEqual(len(self.traces()), 1, "补发不得重跑 CLI")
+
+
+class TestModelSupport(Base):
+    """按单模型、CLI 内置备用模型、模型限量阻塞与显式换模型。"""
+
+    def _models_cfg(self, patch: dict, name: str = "cfg-models.json") -> str:
+        raw = json.loads(Path(self.cfg_path).read_text(encoding="utf-8"))
+        m = raw.setdefault("models", {})
+        m.update(patch)
+        p = self.root / name
+        p.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        return str(p)
+
+    @contextlib.contextmanager
+    def _using(self, cfg_path: str):
+        old = self.cfg_path
+        self.cfg_path = cfg_path
+        try:
+            yield
+        finally:
+            self.cfg_path = old
+
+    def _submit_model(self, tid: str, executor: str = "codebuddy", *extra):
+        return self.submit(tid, executor, 0, extra)
+
+    def _run_worker(self):
+        return self.jcall("worker", "--once", "--quiet", "--json")
+
+    def _log(self, tid: str) -> str:
+        return (Path(self.state) / "logs" / (tid + ".log")).read_text(encoding="utf-8")
+
+    def _machine(self, index: int = 0) -> dict:
+        return json.loads(self.stats()["comments"][index]["body"].split("\n", 1)[1])
+
+    def test_submit_model_reaches_cli_receipt_and_comment(self):
+        tid = "model-a-1"
+        r = self._submit_model(tid, "codebuddy", "--model", "fake-model-a")
+        self.assertEqual(r["model"], "fake-model-a")
+        self._run_worker()
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["task"]["state"], "succeeded")
+        self.assertEqual(st["task"]["model"], "fake-model-a")
+        self.assertEqual(st["receipt"]["model"], "fake-model-a")
+        self.assertEqual(self._machine()["model"], "fake-model-a")
+        self.assertIn("--model fake-model-a", self._log(tid))
+        self.assertIn("<prompt-omitted>", self._log(tid))
+
+    def test_fallback_model_only_injected_for_supported_executor(self):
+        tid1 = "fb-cb"
+        self._submit_model(tid1, "codebuddy", "--model", "fake-model-a",
+                           "--fallback-model", "fake-model-c")
+        self._run_worker()
+        self.assertIn("--fallback-model fake-model-c", self._log(tid1))
+        self.reset_server()
+        tid2 = "fb-agy"
+        self._submit_model(tid2, "agy", "--model", "fake-model-a",
+                           "--fallback-model", "fake-model-c")
+        self._run_worker()
+        self.assertIn("--model fake-model-a", self._log(tid2))
+        self.assertNotIn("--fallback-model", self._log(tid2))
+
+    def test_unknown_model_id_rejected(self):
+        rc, _, err = self.call(
+            "submit", "--task-id", "bad-model", "--executor", "codebuddy",
+            "--repo", str(self.repo), "--branch", "feat/dotq-test",
+            "--base-sha", self.sha, "--worktree", str(self.wts[0]),
+            "--spec", "x", "--model", "no-such-model", "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("不在 CLI 列出的清单里", err)
+        self.assertEqual(self.jcall("list", "--json")["count"], 0)
+
+    def test_models_command_is_readonly(self):
+        r = self.jcall("models", "--json")
+        self.assertIn("fake-model-a", r["executors"]["codebuddy"]["available_models"])
+        self.assertFalse(r["policy"])
+        self.assertEqual(self.stats()["post_count"], 0)
+        d = self.jcall("doctor", "--list-models", "--json")
+        self.assertIn("codebuddy", d["models"])
+
+    def test_model_quota_is_distinct_state_with_suggestion(self):
+        os.environ["DOTQ_FAKE_MODE"] = "model_quota"
+        tid = "mq-1"
+        self._submit_model(tid, "codebuddy", "--model", "fake-model-a")
+        self._run_worker()
+        st = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(st["task"]["state"], "model_quota_exceeded")
+        self.assertEqual(st["task"]["suggested_model"], "fake-model-b")
+        self.assertEqual(st["receipt"]["suggested_model"], "fake-model-b")
+        m = self._machine()
+        self.assertEqual(m["status"], "model_quota_exceeded")
+        self.assertEqual(m["suggested_model"], "fake-model-b")
+        self.assertEqual(len(self.traces()), 1)
+
+    def test_model_quota_does_not_auto_rerun_by_default(self):
+        os.environ["DOTQ_FAKE_MODE"] = "model_quota"
+        tid = "mq-2"
+        self._submit_model(tid, "codebuddy", "--model", "fake-model-a")
+        self._run_worker()
+        self.assertEqual(self.jcall("list", "--json")["count"], 1)
+        self.assertEqual(len(self.traces()), 1)
+        self.assertFalse(self.jcall("models", "--json")["policy"])
+
+    def test_switch_model_creates_linked_new_task_without_rerun(self):
+        os.environ["DOTQ_FAKE_MODE"] = "model_quota"
+        tid = "mq-3"
+        self._submit_model(tid, "codebuddy", "--model", "fake-model-a")
+        self._run_worker()
+        r = self.jcall("switch-model", "--task-id", tid, "--model", "fake-model-c",
+                       "--authorized-by", "offline-suite", "--new-task-id", "mq-3-new", "--json")
+        self.assertEqual(r["state"], "queued")
+        self.assertEqual(r["parent_task_id"], tid)
+        old = self.jcall("status", "--task-id", tid, "--json")
+        self.assertEqual(old["task"]["state"], "model_quota_exceeded")
+        self.assertEqual(old["receipt"]["model"], "fake-model-a")
+        self.assertEqual(len(self.traces()), 1, "switch-model 不得自动执行")
+        os.environ["DOTQ_FAKE_MODE"] = "ok"
+        self._run_worker()
+        st = self.jcall("status", "--task-id", "mq-3-new", "--json")
+        self.assertEqual(st["task"]["state"], "succeeded")
+        self.assertEqual(st["receipt"]["model"], "fake-model-c")
+        self.assertEqual(len(self.traces()), 2)
+
+    def test_switch_model_guards(self):
+        tid, _ = self.run_one("codebuddy", "ok")
+        rc, _, err = self.call("switch-model", "--task-id", tid,
+                               "--model", "fake-model-c", "--authorized-by", "suite", "--json")
+        self.assertEqual(rc, 1)
+        self.assertIn("只有 model_quota_exceeded", err)
+        os.environ["DOTQ_FAKE_MODE"] = "model_quota"
+        tid2 = "mq-4"
+        self._submit_model(tid2, "codebuddy", "--model", "fake-model-a")
+        self._run_worker()
+        rc2, _, err2 = self.call("switch-model", "--task-id", tid2,
+                                 "--model", "fake-model-c", "--authorized-by", "", "--json")
+        self.assertEqual(rc2, 1)
+        self.assertEqual(len(self.traces()), 2)
+
+    def test_auto_switch_only_when_explicitly_enabled(self):
+        cfg = self._models_cfg({
+            "auto_switch_on_model_quota": True,
+            "fallback_models": ["fake-model-c"],
+            "max_auto_switches": 1,
+        })
+        os.environ["DOTQ_FAKE_MODE"] = "model_quota"
+        tid = "auto-1"
+        with self._using(cfg):
+            self._submit_model(tid, "codebuddy", "--model", "fake-model-a")
+            self._run_worker()
+            tasks = self.jcall("list", "--json")["tasks"]
+            self.assertEqual(len(tasks), 2)
+            new = [t for t in tasks if t["id"] != tid][0]
+            self.assertEqual(new["state"], "queued")
+            self.assertEqual(new["model"], "fake-model-c")
+            self.assertEqual(new["parent_task_id"], tid)
+            self.assertEqual(len(self.traces()), 1, "自动切换只入队，不自动执行")
+            # 新单再次限量时受 max_auto_switches 限制，不得无限链式新建
+            self._run_worker()
+            self.assertEqual(self.jcall("list", "--json")["count"], 2)
+
+    def test_parse_quota_and_auth_priority(self):
+        from dotq import executors
+        sample = ("Gemini Models\tWeekly Limit Remaining\t4%\t2026-12-08T10:03:41Z\n"
+                  "Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-08T11:27:38Z\n")
+        q = executors.parse_quota(sample)
+        self.assertEqual(len(q), 2)
+        self.assertEqual(q[0]["remaining_pct"], 4.0)
+        self.assertEqual(q[0]["group"], "Gemini Models")
+        cfg = load_config(self.cfg_path)
+        kind, sug = executors.classify_detail(
+            "401 authentication required; model quota exceeded, switch to model fake-model-b",
+            cfg, ["fake-model-b"])
+        self.assertEqual(kind, "not_logged_in")
+        self.assertIsNone(sug)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,15 @@ DEFAULT_CONFIG: dict = {
             "output_format_flag": "--output-format",
             "output_format": "json",
             "extra_args": ["--max-turns", "1", "--no-session-persistence"],
-            "prompt_via": "argv",  # argv | stdin
+            "prompt_via": "argv",  # argv | stdin | attached
+            "model": None,
+            "fallback_model": None,
+            "model_flag": "--model",
+            # codebuddy 原生支持过载时在同一次 CLI 执行内自动切换，不需要工具重跑。
+            "fallback_model_flag": "--fallback-model",
+            "supports_fallback_model": True,
+            "models_command": [],      # 模型 ID 从 --help 的 --model 行解析
+            "quota_command": [],
         },
         "agy": {
             "command": "agy",
@@ -36,7 +44,35 @@ DEFAULT_CONFIG: dict = {
             # 所以默认用 --print=<prompt> 附加式；旧版可改回 "argv"。
             "extra_args": [],
             "prompt_via": "attached",
+            "model": None,
+            "fallback_model": None,
+            "model_flag": "--model",
+            "fallback_model_flag": None,   # agy 没有 --fallback-model
+            "supports_fallback_model": False,
+            "models_command": ["models"], # agy models：列出当前账号可用模型
+            "quota_command": ["usage"],   # agy usage：按模型族给出剩余额度
         },
+    },
+    "models": {
+        # 模型限量处理策略。默认绝不因为 CLI 失败而自动重跑代码任务。
+        "auto_switch_on_model_quota": False,
+        "fallback_models": [],
+        "max_auto_switches": 1,
+        "quota_low_threshold_pct": 20,
+        "known_models": [],               # 可选：用于校验 --model 与解析「建议切换的模型」
+        "model_quota_patterns": [
+            r"model\s+(?:quota|limit|capacity|usage).{0,50}(?:exceeded|reached|depleted|exhausted|full)",
+            r"(?:quota|limit|usage).{0,40}(?:for|of|on)\s+(?:the\s+)?model",
+            r"(?:switch|change|try|use).{0,30}(?:another|a different|other|different)\s+model",
+            r"please\s+switch\s+(?:to\s+another\s+)?model",
+            r"model\s+.{0,20}(?:unavailable|overloaded|at capacity)",
+            r"请(?:切换|更换|改用)(?:其他|别的)?模型",
+            r"切换模型",
+        ],
+        "suggested_model_patterns": [
+            r"(?:switch to|change to|fallback to|try|use|切换到|改用|换成|使用)\s*"
+            r"(?:model\s*)?([a-z0-9][A-Za-z0-9._-]{2,60})",
+        ],
     },
     "notify": {
         # null = 未配置已确认入口，只进本地待发送队列；file/http/exec 为可配置适配器
@@ -175,6 +211,18 @@ def load_config(path: str | None = None, state_dir: str | None = None) -> dict:
                 int(gp["pr_number"])
             except (TypeError, ValueError) as e:
                 raise ConfigError("github_pr.pr_number 必须是整数") from e
+    m = cfg["models"]
+    for key in ("fallback_models", "known_models", "model_quota_patterns",
+                "suggested_model_patterns"):
+        if not isinstance(m.get(key, []), list):
+            raise ConfigError("models.%s 必须是列表" % key)
+    if not isinstance(m.get("auto_switch_on_model_quota", False), bool):
+        raise ConfigError("models.auto_switch_on_model_quota 必须是布尔值")
+    try:
+        if int(m.get("max_auto_switches", 1)) < 0:
+            raise ConfigError("models.max_auto_switches 不能为负数")
+    except (TypeError, ValueError) as e:
+        raise ConfigError("models.max_auto_switches 必须是整数") from e
     if cfg["notify"]["adapter"] == "http":
         url = cfg["notify"]["http"].get("url")
         if not url or not str(url).startswith(("http://", "https://")):

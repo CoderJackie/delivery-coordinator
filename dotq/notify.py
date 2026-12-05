@@ -324,6 +324,9 @@ class GithubPrCommentAdapter(BaseAdapter):
             "commit_sha": (str(payload["commit_sha"]) if payload.get("commit_sha") else None),
             "ended_at": _clean_public(payload.get("ended_at")),
             "reason": _clean_public(payload.get("reason")),
+            "model": _clean_public(payload["model"]) if payload.get("model") else None,
+            "suggested_model": (_clean_public(payload["suggested_model"])
+                                if payload.get("suggested_model") else None),
         }
         if payload.get("test"):
             machine["test"] = True

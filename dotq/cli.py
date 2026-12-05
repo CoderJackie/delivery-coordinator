@@ -41,6 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--spec-file", help="从文件读取任务说明")
     s.add_argument("--delivery", help='交付要求 JSON，如 {"require_commit": true, "min_commits": 1}')
     s.add_argument("--require-commit", action="store_true", help="要求必须有新增提交才算交付")
+    s.add_argument("--model", help="按单指定模型 ID（覆盖执行器配置）")
+    s.add_argument("--fallback-model",
+                   help="过载时由 CLI 在同一次执行内切换到的备用模型（仅支持的 CLI，不是工具重跑）")
     s.add_argument("--timeout", type=float, help="超时秒数（默认取配置）")
     s.add_argument("--create-worktree", action="store_true", help="worktree 不存在时显式创建（默认不创建）")
     s.add_argument("--json", action="store_true")
@@ -84,7 +87,23 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--executor")
     d.add_argument("--probe-github", action="store_true",
                     help="只读 GET /user 核实 GitHub 凭据与发送账号（不写任何对象、不输出 Token）")
+    d.add_argument("--list-models", action="store_true",
+                   help="只读列出 CLI 可用模型与剩余额度")
     d.add_argument("--json", action="store_true")
+
+    sm = sub.add_parser("switch-model",
+                        help="模型限量中断后，经授权创建一条换模型的关联新单（不重跑原单）")
+    sm.add_argument("--task-id", required=True)
+    sm.add_argument("--model", required=True, help="要切换到的模型 ID")
+    sm.add_argument("--fallback-model", help="可选：给新单配置 CLI 内置备用模型")
+    sm.add_argument("--new-task-id", help="新任务 ID；不填自动生成")
+    sm.add_argument("--authorized-by", required=True,
+                    help="授权人/授权说明（重新执行代码任务必须明确授权）")
+    sm.add_argument("--json", action="store_true")
+
+    mo = sub.add_parser("models", help="只读列出可用模型与剩余额度（不触发任何模型调用）")
+    mo.add_argument("--executor")
+    mo.add_argument("--json", action="store_true")
 
     tc = sub.add_parser("test-comment", help="试发一条模拟回执评论（默认 dry-run，零网络请求）")
     tc.add_argument("--pr", help="明确指定的测试 PR 编号")
@@ -127,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
                 "repo": args.repo, "branch": args.branch, "base_sha": args.base_sha,
                 "worktree": args.worktree, "spec": spec, "delivery": delivery,
                 "timeout_sec": args.timeout, "create_worktree": args.create_worktree,
+                "model": args.model, "fallback_model": args.fallback_model,
             })
             out(res, args.json, "已派单：%s  state=queued" % res["task_id"])
 
@@ -205,8 +225,35 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print("未发送（dry-run，无任何网络请求）。")
 
+        elif args.command == "switch-model":
+            res = core.switch_model(
+                args.task_id, args.model, authorized_by=args.authorized_by,
+                fallback_model=args.fallback_model, new_task_id=args.new_task_id,
+            )
+            out(res, args.json, "已创建换模型新单：%s（父任务 %s，state=queued，未自动执行）" %
+                (res["task_id"], res["parent_task_id"]))
+
+        elif args.command == "models":
+            res = core.models(args.executor)
+            if args.json:
+                out(res, True)
+            else:
+                for name, m in res["executors"].items():
+                    print("%-12s 可用=%s  CLI 内置备用模型=%s  模型数=%d" %
+                          (name, m["available"], m["supports_fallback_model"],
+                           len(m["available_models"])))
+                    for mid in m["available_models"][:20]:
+                        print("   ", mid)
+                    for q in m["quota"]:
+                        flag = ("  <= 低额度" if q["remaining_pct"] <= res["quota_low_threshold_pct"]
+                                else "")
+                        print("   额度：%-28s %-28s 剩余 %s%%%s" %
+                              (q["group"], q["window"], q["remaining_pct"], flag))
+                print("自动换模型重排队：%s（默认关闭）" % res["policy"])
+
         elif args.command == "doctor":
-            res = core.doctor(args.executor, probe_github=args.probe_github)
+            res = core.doctor(args.executor, probe_github=args.probe_github,
+                              list_models=args.list_models)
             if args.json:
                 out(res, True)
             else:
@@ -228,6 +275,11 @@ def main(argv: list[str] | None = None) -> int:
                         print("凭据只读核实：Token=%s  GET /user=%s  发送账号=%s  PAT 类型=%s" %
                               ("可用" if p.get("token_present") else "不可用",
                                p.get("http_status"), p.get("login"), p.get("pat_kind")))
+                if res.get("models"):
+                    for name, m in res["models"].items():
+                        print("模型 %-10s 清单=%s  CLI 内置备用=%s" %
+                              (name, ",".join(m["available_models"][:8]) or "-",
+                               m["supports_fallback_model"]))
         return 0
     except (ValueError, OSError, RuntimeError) as e:
         print("错误：%s" % short_reason(str(e), 300), file=sys.stderr)

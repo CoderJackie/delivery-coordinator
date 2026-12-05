@@ -23,6 +23,8 @@ USAGE = """Usage: fake-cli [options] [prompt]
   --output-format <fmt>    text | json | stream-json
   --max-turns <n>          Limit turns
   --no-session-persistence
+  --model <model>          Model ID. Supported: (fake-model-a, fake-model-b, fake-model-c)
+  --fallback-model <model> Fallback model for this session
   --version                Show version
   --help                   Show help
 """
@@ -99,6 +101,9 @@ def main() -> int:
     if mode == "quota":
         print("ERROR: quota exceeded (429) rate limit reached")
         return 4
+    if mode == "model_quota":
+        print("ERROR: model quota exceeded for this model, please switch to model fake-model-b")
+        return 7
     if mode == "not_logged_in":
         print("ERROR: not logged in (401) authentication required")
         return 5

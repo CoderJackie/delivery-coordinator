@@ -43,6 +43,7 @@ dotq --config cfg.json submit ^
   --task-id JOB-001 --executor codebuddy ^
   --repo <仓库路径> --branch <目标分支> --base-sha <起点SHA> --worktree <worktree路径> ^
   --spec-file task.md --delivery "{\"require_commit\":true,\"min_commits\":1}" ^
+  --model <MODEL_ID> --fallback-model <FALLBACK_ID,可选> ^
   --timeout 1800 --json
 
 REM 执行当前排队任务（一次性；同 worktree 串行，不同 worktree 可并行）
@@ -60,6 +61,14 @@ dotq --config cfg.json retry-notify --event-id <EVENT_ID> --json
 
 REM 显式登记「Dot 已收到」（必须是真实外部来源 + 凭据）
 dotq --config cfg.json ack --event-id <EVENT_ID> --source dot-reply --proof <Dot回执消息ID> --json
+
+REM 只读列出可用模型与剩余额度（不调用任何模型、不发评论）
+dotq --config cfg.json models --json
+dotq --config cfg.json doctor --list-models --json
+
+REM 模型限量中断后，经授权创建一条换模型的关联新单（只入队，不自动执行）
+dotq --config cfg.json switch-model --task-id JOB-001 --model <NEW_MODEL_ID> ^
+  --authorized-by "Dot/<授权说明>" --json
 
 REM 核本机 CLI 版本、非交互参数与 GitHub 凭据（后者只读 GET /user）
 dotq --config cfg.json doctor --json
@@ -95,7 +104,10 @@ agy --output-format json --print "请只回复 OK"     :: 也可
       "output_format_flag": "--output-format",
       "output_format": "json",
       "extra_args": ["--max-turns", "1", "--no-session-persistence"],
-      "prompt_via": "argv"
+      "prompt_via": "argv",
+      "model": null,                    // 执行器默认模型；按单 --model 会覆盖
+      "fallback_model": null,
+      "supports_fallback_model": true   // codebuddy 有原生 --fallback-model
     },
     "agy": {
       "command": "agy",
@@ -103,8 +115,19 @@ agy --output-format json --print "请只回复 OK"     :: 也可
       "output_format_flag": "--output-format",
       "output_format": "json",
       "extra_args": [],
-      "prompt_via": "attached"   // 1.5.25 必须用 --print=<prompt>
+      "prompt_via": "attached",        // 1.5.25 必须用 --print=<prompt>
+      "model": null,
+      "supports_fallback_model": false,// agy 无 --fallback-model
+      "models_command": ["models"],    // agy models：可用模型
+      "quota_command": ["usage"]       // agy usage：按模型族剩余额度
     }
+  },
+  "models": {
+    "auto_switch_on_model_quota": false, // 默认：CLI 失败绝不自动重跑
+    "fallback_models": [],               // 显式开启自动切换时的备用模型链
+    "max_auto_switches": 1,
+    "quota_low_threshold_pct": 20,
+    "known_models": []                  // 可选：补上 CLI 列表里没给出的 ID
   },
   "notify": {
     "adapter": "github-pr-comment",
@@ -161,6 +184,64 @@ dotq --config cfg.json doctor --probe-github --json
 
 > 安全提醒：本机 `~/.ssh/.github_pat` 是**宽权限 classic PAT**（含 `repo`、`workflow`、`delete_repo`、`admin:org` 等）。能用，但远超发一条评论所需。建议换成只对该私有仓库有 `Issues: write` / `Pull requests: write` 的 fine-grained token，并把文件权限限制到当前用户；工具不会替你改凭据或权限。
 
+## 模型指定与限量处理
+
+### 按单指定模型
+
+```bat
+dotq --config cfg.json submit ... --model hy4-preview --json
+dotq --config cfg.json submit ... --model claude-opus-5-5-high --json
+```
+
+`--model` 覆盖 `executors.<name>.model`；`--fallback-model` 覆盖 `executors.<name>.fallback_model`。
+模型 ID 会写进任务台账、本地回执和 PR 评论的 `model` 字段，Dot 能看到这单实际用哪个模型跑的。
+`submit` 用 CLI 自己列出的清单校验 ID（`codebuddy --help` 的 `--model` 行 / `agy models`）；
+**拿不到清单时放行，不臆造 ID**。可在 `models.known_models` 补充自定义 ID。两个 CLI 的 ID 不通用。
+
+只读查看可用模型与额度：
+
+```bat
+dotq --config cfg.json models --json
+```
+
+`models` 会解析 `agy usage`，给出按模型族的剩余额度与 `low_quota_groups`（低于
+`quota_low_threshold_pct`，默认 20%）。本机只读实测（`evidence/models-live.json`）：
+`agy 1.5.25` 有 20 个模型，**Gemini Models 周额度只剩 4~5%**（被标为低额度），
+Claude/GPT 周额度 50%；`codebuddy 2.170.0` 有 17 个模型，没有额度查询子命令。
+
+### 「模型用到一定量就中断」怎么处理
+
+前提不变：**CLI 失败不擅自重跑代码任务**。工具提供三层，按推荐顺序：
+
+| 层 | 做法 | 是否产生第二次执行 |
+|---|---|---|
+| 1. 派单前避开 | `models --json` 看 `low_quota_groups`，选额度充足的模型族 | 否 |
+| 2. CLI 内部切换 | `--fallback-model <备用ID>`：`codebuddy` 在默认模型过载时，**同一次 `--print` 执行内**自动切换 | **否（推荐）** |
+| 3. 事后显式换模型 | 收口为 `model_quota_exceeded` → 发带 `suggested_model` 的回执评论 → 由你/Dot 决定 → `switch-model` 创建关联新单 | 是，但需明确授权 |
+
+- **识别**：CLI 输出里出现「模型限量 / 请切换模型 / model quota exceeded」等，归为独立阻塞态
+  `model_quota_exceeded`（区别于账号级 `quota_exceeded`）。关键词可在
+  `models.model_quota_patterns` 配置，**不硬编码某个 CLI 的确切报错**；认证/权限问题优先，不会误判。
+- **建议模型**：只有报错里提到的 ID 命中已知清单时才写 `suggested_model`，否则 `null`，绝不编造。
+- **默认不重跑**：任务停在该阻塞态，本地回执与 PR 评论照常发送（含 `model`、`suggested_model`），
+  CLI 调用轨迹数不变。
+- **`switch-model`**：只接受 `model_quota_exceeded` 的原任务，必须给 `--authorized-by`；创建一条
+  **新的排队任务**（`parent_task_id` 指向原任务、新 `event_id`），原任务状态/回执/评论原样保留。
+  新单只入队，由 `worker` 正常领取；这个命令本身**不执行任何 CLI**。
+
+```bat
+dotq --config cfg.json switch-model --task-id JOB-001 --model claude-sonnet-5-5-high ^
+  --authorized-by "Dot/2026-12-05 授权换模型" --json
+dotq --config cfg.json worker --max-parallel 2 --json
+```
+
+- **可选的自动换模型**：`models.auto_switch_on_model_quota` 默认 `false`。设为 `true` 并配置
+  `fallback_models` 后，限量收口时**自动创建一条新的排队任务**（同样不立即执行）；优先级是
+  「配置备用链 > CLI 建议模型」，`max_auto_switches` 限制链式次数。这是显式配置授权，
+  不是「擅自重跑」：每次写 `model_switched` 事件，原任务依然保留。
+- `agy` 没有 `--fallback-model`，工具检测到 `supports_fallback_model=false` 就不会注入该参数；
+  对 agy 请用第 1 层（选额度充足的模型族）或第 3 层（`switch-model`）。
+
 ## 完整链路与三阶段
 
 ```
@@ -197,7 +278,9 @@ CLI 停止执行
   "new_commits": 1,
   "result": "succeeded",
   "ended_at": "2026-12-05T22:40:11+08:00",
-  "reason": "delivery_verified"
+  "reason": "delivery_verified",
+  "model": "hy4-preview",
+  "suggested_model": null
 }
 ```
 
@@ -212,7 +295,7 @@ CLI 停止执行
 {"branch":"feat/member-read","commit_sha":null,"ended_at":"2026-12-05T22:40:11+08:00","event_id":"9f1c...","executor":"agy","job_id":"JOB-002","reason":"quota_exceeded","schema_version":1,"status":"quota_exceeded"}
 ```
 
-字段：`event_id`、`job_id`、`executor`、`status`、`branch`、`commit_sha`（无则 `null`）、`ended_at`、`reason`、`schema_version`。
+字段：`event_id`、`job_id`、`executor`、`status`、`branch`、`commit_sha`（无则 `null`）、`ended_at`、`reason`、`model`、`suggested_model`、`schema_version`。`model` 是本单实际使用的模型，`suggested_model` 只在模型限量阻塞且能确认候选 ID 时非空。
 `status` 覆盖成功、失败、超时、取消、中断、未登录、额度不足、权限不足、执行器缺失——**所有终态都发**。
 不发原始日志、提示词、凭证、机器路径。试发评论额外带 `"test": true`。
 
@@ -247,7 +330,7 @@ dotq --config cfg.json test-comment ^
 |---|---|
 | 非终态 | `queued`、`running` |
 | 终态 | `succeeded`、`failed`、`timeout`、`cancelled`、`interrupted` |
-| 阻塞态 | `not_logged_in`、`quota_exceeded`、`permission_denied`、`executor_missing` |
+| 阻塞态 | `not_logged_in`、`quota_exceeded`、`model_quota_exceeded`、`permission_denied`、`executor_missing` |
 
 - 同一个 worktree 用 `worktree_locks` 主键 + `BEGIN IMMEDIATE` 互斥；不同 worktree 可并行（`--max-parallel`）。
 - worker 有租约 + 心跳；启动先做中断恢复：租约过期的 `running` 收口为 `interrupted`，**不自动重跑**代码任务。
@@ -267,7 +350,7 @@ py -3 evidence\real_cli_trial.py
 py -3 evidence\live_agy_dispatch.py
 ```
 
-- `evidence/test-results.txt`：**34 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
+- `evidence/test-results.txt`：**44 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
   - CodeBuddy 与 agy 各三种情形（成功 / 非零退出失败 / 额度阻塞），另含未登录、权限不足；
   - 同 worktree 互斥（轨迹无时间重叠）、不同 worktree 并行（轨迹重叠）；
   - `agy 1.5.25` 的 `--print=<prompt>` 附加式命令形状与「任务正文不写进日志」；
@@ -279,9 +362,14 @@ py -3 evidence\live_agy_dispatch.py
   - 配置文件里写 Token 会被拒绝；
   - `token_file` 认证：凭据文件带注释行仍能读、Token 不落任何状态/配置/评论文件、缺失时只留待发送回执、
     配置拒绝明文 Token 与缺路径、环境变量展开、`doctor --probe-github` 只读且零写操作、
-    响应丢失后用 `token_file` 补发找回评论且不重跑 CLI。
+    响应丢失后用 `token_file` 补发找回评论且不重跑 CLI；
+    按单 `--model` 进入命令/台账/回执/评论、无效 ID 被拒、`--fallback-model` 只对支持的 CLI 注入、
+    `models` 只读列清单与额度、`model_quota_exceeded` 独立成态并给出建议模型、默认不自动重跑、
+    `switch-model` 建关联新单且原单保留、自动切换仅在显式开启时入队且受次数限制、
+    额度解析与「401 优先于模型限量」。
   测试用的是 `tests/fake_cli.py` 与 `tests/fake_github_server.py`（本地假 GitHub REST，仅复刻接口形状，不代表真实 GitHub）。
 - `evidence/github-auth-probe.json`：真实 PAT 的**只读**核实结果（发送账号、HTTP 200、PAT 类型、scope 数量与超权限告警）；不含 Token、不含本机绝对路径，`github_comment_sent: false`。
+- `evidence/models-live.json`：真实 CLI 的模型清单/额度**只读**核实——`codebuddy 2.170.0` 17 个模型且支持 `--fallback-model`；`agy 1.5.25` 20 个模型、Gemini 周额度仅 4~5%（低额度告警）、Claude/GPT 50%。未调用任何模型、未发评论。
 - `evidence/test-comment-dry-run.json`：可指定测试 PR 的试发命令输出（dry-run，`sent: false`）。
 - `evidence/real-cli-trial.json`：两个官方 CLI 的真实试单记录（版本、参数、退出码、脱敏输出、空目录前后清单）。
 - `evidence/live-agy-dispatch.json`：**工具链路级**真实 agy 试单——由 dotq 自己组装 `--print=<prompt>` 并调用真实 CLI；结果 `succeeded`、退出码 0、版本 1.5.25、worktree 文件清单前后一致、日志中提示词已脱敏、通知按 `adapter=null` 停在 `pending`。
@@ -295,6 +383,7 @@ py -3 evidence\live_agy_dispatch.py
 | agy 参数不兼容 | 旧写法 `agy --print --output-format json <prompt>` 在 1.5.25 上退出码 2（`--print` 吞掉 `--output-format`）。已把工具默认改为 `prompt_via=attached` 并加配置开关。 |
 | 工具链路级试单 | `evidence/live_agy_dispatch.py`：dotq 自己组装命令调用真实 `agy 1.5.25`，任务 `succeeded`、退出码 0、worktree 前后文件清单一致、日志中 `--print=<prompt-omitted>`、通知停在 `pending`（`adapter=null`）。 |
 | GitHub 凭据只读核实 | `evidence/github-auth-probe.json`：`token_file` 指向本机 `~/.ssh/.github_pat`，`doctor --probe-github` 的 `GET /user` 返回 **200**、发送账号 **CoderJackie**、classic PAT（宽权限，建议收窄）。只读，未创建/修改任何 GitHub 对象，未输出 Token。 |
+| 模型与额度只读核实 | `evidence/models-live.json`：`models --json` 只跑 `--help` / `agy models` / `agy usage`，得到 17 / 20 个模型 ID 与按族剩余额度；未调用任何模型、未写入 GitHub 对象。 |
 | 真实 GitHub 评论 | **未发送**：仍没有明确指定的私有测试 PR 与授权。 |
 | Dot 唤醒 | **未验证**：事件触发器由使用方配置。 |
 
@@ -319,4 +408,5 @@ py -3 evidence\live_agy_dispatch.py
 - 「Dot 已收到」只能在有真实外部确认时由 `ack` 写入；本工具没有能力、也不会去推断 Dot 是否被唤醒。
 - 阻塞分类基于 CLI 输出的关键词/HTTP 码，属于启发式；不同 CLI 版本措辞变化时可在 `executors.py` 的 `BLOCK_PATTERNS` 调整。
 - `github-pr-comment` 的查重会扫描 PR 评论（默认最多 10 页 × 100 条）；评论极多时需调大 `max_scan_pages`。
+- 模型 ID 校验只在能拿到 CLI 清单时生效；清单为空或 CLI 未安装时放行，不臆造 ID。`codebuddy` 没有额度查询子命令，无法像 `agy usage` 那样提前预检额度。
 - 工具不创建 worktree（除非显式 `--create-worktree`），由派单方提供隔离工作树；也不会自动合并或推送任务分支。

@@ -40,7 +40,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     cancel_requested INTEGER NOT NULL DEFAULT 0,
     receipt_event_id TEXT,
     attempt         INTEGER NOT NULL DEFAULT 0,
-    log_path        TEXT
+    log_path        TEXT,
+    model           TEXT,
+    fallback_model  TEXT,
+    parent_task_id  TEXT,
+    suggested_model TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, created_at);
 CREATE TABLE IF NOT EXISTS worktree_locks (
@@ -126,6 +130,13 @@ class Store:
             ):
                 if name not in cols:
                     con.execute("ALTER TABLE notifications ADD COLUMN %s %s" % (name, decl))
+            tcols = {r["name"] for r in con.execute("PRAGMA table_info(tasks)")}
+            for name, decl in (
+                ("model", "TEXT"), ("fallback_model", "TEXT"),
+                ("parent_task_id", "TEXT"), ("suggested_model", "TEXT"),
+            ):
+                if name not in tcols:
+                    con.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (name, decl))
         finally:
             con.close()
 

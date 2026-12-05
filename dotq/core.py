@@ -3,7 +3,7 @@
 状态：
   queued / running                      非终态
   succeeded / failed / timeout / cancelled / interrupted   终态
-  not_logged_in / quota_exceeded / permission_denied / executor_missing  阻塞态
+  not_logged_in / quota_exceeded / model_quota_exceeded / permission_denied / executor_missing  阻塞态
 
 三阶段分别落库，互不代替：
   execution_finished -> receipts + tasks.ended_at
@@ -38,14 +38,15 @@ from .util import (
 
 TERMINAL_STATES = {
     "succeeded", "failed", "timeout", "cancelled", "interrupted",
-    "not_logged_in", "quota_exceeded", "permission_denied", "executor_missing",
+    "not_logged_in", "quota_exceeded", "model_quota_exceeded",
+    "permission_denied", "executor_missing",
 }
 
 PUBLIC_TASK_FIELDS = (
     "id", "executor", "repo", "branch", "base_sha", "worktree", "timeout_sec",
     "state", "created_at", "started_at", "ended_at", "result", "reason",
     "commit_sha", "new_commits", "cli_exit_code", "cli_version", "attempt",
-    "receipt_event_id",
+    "receipt_event_id", "model", "fallback_model", "parent_task_id", "suggested_model",
 )
 
 
@@ -64,6 +65,21 @@ class Core:
         self._probe_cache: dict[str, dict] = {}
 
     # ------------------------------------------------------------------ submit
+    def _validate_model(self, executor: str, *values: str | None) -> None:
+        """只有拿到 CLI 实际列出的清单才校验；拿不到就放行，绝不臆造模型 ID。"""
+        info = self._probe(executor, with_models=True)
+        known = [str(x) for x in (info.get("available_models") or [])]
+        known += [str(x) for x in self.cfg["models"].get("known_models", [])]
+        if not known:
+            return
+        allowed = {x.lower() for x in known}
+        for v in values:
+            if v and str(v).strip().lower() not in allowed:
+                raise ValueError(
+                    "模型 ID 不在 CLI 列出的清单里：%s；可用：%s" %
+                    (v, ", ".join(sorted(allowed))[:400])
+                )
+
     def submit(self, p: dict) -> dict:
         task_id = str(p.get("task_id") or short_id("task-"))
         for key in ("executor", "repo", "branch", "base_sha", "worktree", "spec"):
@@ -74,6 +90,9 @@ class Core:
         spec = str(p["spec"])
         if not spec.strip():
             raise ValueError("任务说明不能为空")
+        model = str(p["model"]).strip() if p.get("model") else None
+        fallback_model = str(p["fallback_model"]).strip() if p.get("fallback_model") else None
+        self._validate_model(p["executor"], model, fallback_model)
         repo = str(Path(str(p["repo"])).expanduser().resolve())
         worktree = str(Path(str(p["worktree"])).expanduser().resolve())
         gt = float(self.cfg["limits"]["git_timeout_sec"])
@@ -95,12 +114,14 @@ class Core:
                 con.execute(
                     """INSERT INTO tasks
                     (id, executor, repo, branch, base_sha, worktree, worktree_key,
-                     spec, delivery_json, timeout_sec, state, created_at, attempt)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0)""",
+                     spec, delivery_json, timeout_sec, state, created_at, attempt,
+                     model, fallback_model, parent_task_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)""",
                     (
                         task_id, p["executor"], repo, str(p["branch"]), str(p["base_sha"]),
                         worktree, normalize_key(worktree), spec, dumps(delivery),
-                        timeout, "queued", ts,
+                        timeout, "queued", ts, model, fallback_model,
+                        p.get("parent_task_id"),
                     ),
                 )
             except Exception as e:
@@ -108,7 +129,8 @@ class Core:
                     raise ValueError("任务 ID 已存在：%s" % task_id) from e
                 raise
         return {"task_id": task_id, "state": "queued", "worktree_key": normalize_key(worktree),
-                "start_head": info["head"]}
+                "start_head": info["head"], "model": model,
+                "fallback_model": fallback_model}
 
     # ------------------------------------------------------------------- claim
     def _cleanup_orphan_locks(self, con) -> None:
@@ -166,6 +188,7 @@ class Core:
         cli_exit_code: int | None = None,
         cli_version: str | None = None,
         log_path: str | None = None,
+        suggested_model: str | None = None,
     ) -> dict:
         """原子收口：回执 + 任务终态 + 待发送通知在同一事务内落库，然后才发通知。"""
         eid = event_id_for(task_id)
@@ -190,6 +213,8 @@ class Core:
                 "result": state,
                 "ended_at": iso(ended),
                 "reason": short_reason(reason),
+                "model": t["model"] or None,
+                "suggested_model": suggested_model or t["suggested_model"] or None,
             }
             con.execute(
                 """INSERT OR IGNORE INTO receipts
@@ -210,10 +235,12 @@ class Core:
             )
             con.execute(
                 """UPDATE tasks SET state=?, result=?, reason=?, ended_at=?, commit_sha=?,
-                   new_commits=?, cli_exit_code=?, cli_version=?, log_path=?, receipt_event_id=?
+                   new_commits=?, cli_exit_code=?, cli_version=?, log_path=?, receipt_event_id=?,
+                   suggested_model=?
                    WHERE id=?""",
                 (state, state, short_reason(reason), ended, commit_sha, int(new_commits or 0),
-                 cli_exit_code, cli_version, log_path, eid, task_id),
+                 cli_exit_code, cli_version, log_path, eid,
+                 suggested_model or t["suggested_model"], task_id),
             )
             con.execute("DELETE FROM worktree_locks WHERE task_id=?", (task_id,))
 
@@ -365,10 +392,11 @@ class Core:
         return {"task_id": task_id, "status": "cancelled", "receipt": receipt}
 
     # ------------------------------------------------------------------ worker
-    def _probe(self, executor: str) -> dict:
-        if executor not in self._probe_cache:
-            self._probe_cache[executor] = executors.probe(self.cfg, executor)
-        return self._probe_cache[executor]
+    def _probe(self, executor: str, with_models: bool = False) -> dict:
+        key = (executor, bool(with_models))
+        if key not in self._probe_cache:
+            self._probe_cache[key] = executors.probe(self.cfg, executor, with_models=with_models)
+        return self._probe_cache[key]
 
     def run_task(self, task: dict, owner: str) -> dict:
         task_id, executor = task["id"], task["executor"]
@@ -382,7 +410,10 @@ class Core:
         version = str(info.get("version", ""))
         prompt = executors.build_prompt(task)
         try:
-            argv, via_stdin = executors.build_argv(self.cfg, executor, prompt)
+            argv, via_stdin = executors.build_argv(
+                self.cfg, executor, prompt,
+                model=task.get("model"), fallback_model=task.get("fallback_model"),
+            )
         except Exception as e:
             return self.finalize(task_id, "failed", "argv_rejected:" + short_reason(str(e), 100),
                                  cli_version=version)
@@ -446,7 +477,9 @@ class Core:
         except Exception as e:
             dc = {"ok": False, "commit_sha": None, "new_commits": 0, "reason": "git_check_failed:" + short_reason(str(e), 60)}
 
-        blocked = executors.classify(text)
+        known = list(self._probe(executor).get("available_models") or [])
+        known += [str(x) for x in self.cfg["models"].get("known_models", [])]
+        blocked, suggested = executors.classify_detail(text, self.cfg, known)
         if timed_out:
             state, reason = "timeout", "cli_timeout_process_terminated"
         elif cancelled:
@@ -461,11 +494,37 @@ class Core:
             state = "succeeded"
             reason = "delivery_verified" if delivery.get("require_commit") else "cli_completed"
 
-        return self.finalize(
+        receipt = self.finalize(
             task_id, state, reason,
             commit_sha=dc["commit_sha"], new_commits=dc["new_commits"],
             cli_exit_code=rc, cli_version=version, log_path=str(log_path),
+            suggested_model=suggested,
         )
+        if state == "model_quota_exceeded":
+            self._maybe_auto_switch(task, suggested)
+        return receipt
+
+    def _maybe_auto_switch(self, task: dict, suggested: str | None) -> None:
+        """显式开启时才把「换模型」排成一条新单；默认关闭，且只入队不执行。"""
+        m = self.cfg["models"]
+        if not m.get("auto_switch_on_model_quota"):
+            return
+        # 优先级：显式配置的备用链 > CLI 报错里给出的建议模型。
+        candidates = [str(x) for x in (m.get("fallback_models") or []) if x]
+        if not candidates and suggested:
+            candidates = [str(suggested)]
+        used = str(task.get("model") or "").lower()
+        candidates = [c for c in candidates if c and c.lower() != used]
+        if not candidates:
+            return
+        root = task.get("parent_task_id") or task["id"]
+        chain = self.store.all(
+            "SELECT id FROM tasks WHERE id=? OR parent_task_id=?", (root, root)
+        )
+        if len(chain) - 1 >= int(m.get("max_auto_switches", 1)):
+            return
+        self.switch_model(task["id"], candidates[0],
+                          authorized_by="config:auto_switch_on_model_quota")
 
     def worker(self, once: bool = False, max_parallel: int = 2,
                executor: str | None = None, recover_only: bool = False) -> dict:
@@ -625,6 +684,8 @@ class Core:
             "result": status,
             "ended_at": iso(now()),
             "reason": "simulated_test_receipt_no_cli_executed",
+            "model": None,
+            "suggested_model": None,
             "test": True,
         }
         body, machine = ad.build_comment(payload)
@@ -691,7 +752,77 @@ class Core:
         })
         return info
 
-    def doctor(self, executor: str | None = None, probe_github: bool = False) -> dict:
+    def models(self, executor: str | None = None) -> dict:
+        """只读列出 CLI 可用模型与剩余额度；不触发任何模型调用。"""
+        names = [executor] if executor else sorted(self.cfg["executors"].keys())
+        threshold = float(self.cfg["models"].get("quota_low_threshold_pct", 20))
+        out = {}
+        for name in names:
+            p = executors.probe(self.cfg, name, with_models=True)
+            quota = p.get("quota") or []
+            out[name] = {
+                "version": p.get("version"),
+                "available": bool(p.get("available")),
+                "supports_fallback_model": bool(p.get("supports_fallback_model")),
+                "available_models": list(p.get("available_models") or []),
+                "quota": quota,
+                "low_quota_groups": [q["group"] for q in quota
+                                     if q["remaining_pct"] <= threshold],
+                "note": "只读探测；清单拿不到时为空，工具不会臆造模型 ID",
+            }
+        return {"executors": out, "quota_low_threshold_pct": threshold,
+                "policy": bool(self.cfg["models"].get("auto_switch_on_model_quota")),
+                "fallback_models": list(self.cfg["models"].get("fallback_models") or [])}
+
+    def switch_model(self, task_id: str, model: str, *, authorized_by: str,
+                     fallback_model: str | None = None,
+                     new_task_id: str | None = None) -> dict:
+        """模型限量中断后，经显式授权创建一条换模型的关联新单。
+
+        原任务状态、回执、通知全部保留；新单只入队，由 worker 正常领取，
+        绝不「重跑原单」或覆盖原回执。
+        """
+        if not authorized_by or not str(authorized_by).strip():
+            raise ValueError("切换模型会重新执行代码任务，必须提供 --authorized-by 明确授权")
+        t = self.store.one("SELECT * FROM tasks WHERE id=?", (task_id,))
+        if not t:
+            raise ValueError("任务不存在：%s" % task_id)
+        if t["state"] != "model_quota_exceeded":
+            raise ValueError("只有 model_quota_exceeded 任务可切换模型（当前 %s）" % t["state"])
+        mid = str(model).strip() if model else ""
+        if not mid:
+            raise ValueError("缺少 --model")
+        new_id = str(new_task_id or (task_id + "--m" + short_id("")[:6]))
+        root = t.get("parent_task_id") or t["id"]
+        ts = now()
+        with self.store.transaction() as con:
+            try:
+                con.execute(
+                    """INSERT INTO tasks
+                    (id, executor, repo, branch, base_sha, worktree, worktree_key,
+                     spec, delivery_json, timeout_sec, state, created_at, attempt,
+                     model, fallback_model, parent_task_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)""",
+                    (new_id, t["executor"], t["repo"], t["branch"], t["base_sha"],
+                     t["worktree"], t["worktree_key"], t["spec"], t["delivery_json"],
+                     t["timeout_sec"], "queued", ts, mid, fallback_model, root),
+                )
+            except Exception as e:
+                if "UNIQUE" in str(e).upper():
+                    raise ValueError("任务 ID 已存在：%s" % new_id) from e
+                raise
+            con.execute(
+                "INSERT OR IGNORE INTO events(event_id, task_id, kind, created_at, detail) VALUES (?,?,?,?,?)",
+                (short_id("model-switch-"), new_id, "model_switched", ts,
+                 short_reason("parent=%s model=%s by=%s" % (task_id, mid, authorized_by), 160)),
+            )
+        return {"task_id": new_id, "parent_task_id": root, "state": "queued",
+                "model": mid, "executor": t["executor"],
+                "authorized_by": str(authorized_by).strip(),
+                "note": "新任务只入队，不自动执行；原任务状态/回执/通知保持不变"}
+
+    def doctor(self, executor: str | None = None, probe_github: bool = False,
+               list_models: bool = False) -> dict:
         names = [executor] if executor else sorted(self.cfg["executors"].keys())
         probes = [executors.probe(self.cfg, n) for n in names]
         n = self.cfg["notify"]
@@ -732,4 +863,5 @@ class Core:
                 "note": "null=本地待发送队列；file=本地模拟；github-pr-comment/http/exec 需明确配置入口",
             },
             "limits": self.cfg["limits"],
+            "models": self.models(executor)["executors"] if list_models else None,
         }

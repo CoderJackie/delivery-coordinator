@@ -26,6 +26,16 @@ test_test_comment_dry_run_no_network (test_dotq.TestGithubNotify.test_test_comme
 test_test_comment_live_one_offline_receipt (test_dotq.TestGithubNotify.test_test_comment_live_one_offline_receipt) ... ok
 test_test_comment_live_requires_explicit_pr_and_authorization (test_dotq.TestGithubNotify.test_test_comment_live_requires_explicit_pr_and_authorization) ... ok
 test_unconfigured_target_keeps_local_receipt_only (test_dotq.TestGithubNotify.test_unconfigured_target_keeps_local_receipt_only) ... ok
+test_auto_switch_only_when_explicitly_enabled (test_dotq.TestModelSupport.test_auto_switch_only_when_explicitly_enabled) ... ok
+test_fallback_model_only_injected_for_supported_executor (test_dotq.TestModelSupport.test_fallback_model_only_injected_for_supported_executor) ... ok
+test_model_quota_does_not_auto_rerun_by_default (test_dotq.TestModelSupport.test_model_quota_does_not_auto_rerun_by_default) ... ok
+test_model_quota_is_distinct_state_with_suggestion (test_dotq.TestModelSupport.test_model_quota_is_distinct_state_with_suggestion) ... ok
+test_models_command_is_readonly (test_dotq.TestModelSupport.test_models_command_is_readonly) ... ok
+test_parse_quota_and_auth_priority (test_dotq.TestModelSupport.test_parse_quota_and_auth_priority) ... ok
+test_submit_model_reaches_cli_receipt_and_comment (test_dotq.TestModelSupport.test_submit_model_reaches_cli_receipt_and_comment) ... ok
+test_switch_model_creates_linked_new_task_without_rerun (test_dotq.TestModelSupport.test_switch_model_creates_linked_new_task_without_rerun) ... ok
+test_switch_model_guards (test_dotq.TestModelSupport.test_switch_model_guards) ... ok
+test_unknown_model_id_rejected (test_dotq.TestModelSupport.test_unknown_model_id_rejected) ... ok
 test_config_requires_token_file_path (test_dotq.TestTokenFileAuth.test_config_requires_token_file_path) ... ok
 test_config_still_rejects_plaintext_token (test_dotq.TestTokenFileAuth.test_config_still_rejects_plaintext_token) ... ok
 test_doctor_probe_github_is_readonly (test_dotq.TestTokenFileAuth.test_doctor_probe_github_is_readonly) ... ok
@@ -35,9 +45,9 @@ test_token_file_expands_env_var (test_dotq.TestTokenFileAuth.test_token_file_exp
 test_token_file_missing_defers_to_local_queue (test_dotq.TestTokenFileAuth.test_token_file_missing_defers_to_local_queue) ... ok
 
 ----------------------------------------------------------------------
-Ran 34 tests in 60.319s
+Ran 44 tests in 103.879s
 
 OK
 
 === 汇总 ===
-运行用例: 34  成功: 34  失败: 0  错误: 0  跳过: 0
+运行用例: 44  成功: 44  失败: 0  错误: 0  跳过: 0

@@ -11,7 +11,14 @@
       "output_format_flag": "--output-format",
       "output_format": "json",
       "extra_args": ["--max-turns", "1", "--no-session-persistence"],
-      "prompt_via": "argv"
+      "prompt_via": "argv",
+      "model": null,
+      "fallback_model": null,
+      "model_flag": "--model",
+      "fallback_model_flag": "--fallback-model",
+      "supports_fallback_model": true,
+      "models_command": [],
+      "quota_command": []
     },
     "agy": {
       "command": "agy",
@@ -22,8 +29,23 @@
       "output_format_flag": "--output-format",
       "output_format": "json",
       "extra_args": [],
-      "prompt_via": "attached"
+      "prompt_via": "attached",
+      "model": null,
+      "fallback_model": null,
+      "model_flag": "--model",
+      "fallback_model_flag": null,
+      "supports_fallback_model": false,
+      "models_command": ["models"],
+      "quota_command": ["usage"]
     }
+  },
+  "models": {
+    "_note": "auto_switch_on_model_quota 默认 false：CLI 失败绝不自动重跑代码任务。开启后也只是创建一条新的排队任务，由 worker 正常领取。",
+    "auto_switch_on_model_quota": false,
+    "fallback_models": [],
+    "max_auto_switches": 1,
+    "quota_low_threshold_pct": 20,
+    "known_models": []
   },
   "notify": {
     "adapter": "null",
