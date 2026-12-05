@@ -393,6 +393,8 @@ REM 若当前终端尚未刷新用户 PATH，用 DOTQ_EXTRA_PATH 显式补上新
 set DOTQ_EXTRA_PATH=D:\AI\agy-cli
 py -3 evidence\real_cli_trial.py
 py -3 evidence\live_agy_dispatch.py
+py -3 evidence\effort_low_receipt.py    :: 生成 --effort low 的完整回执样例
+REM 只想留存某次已有结果、不重跑 CLI：加 --from-raw <原始输出.json>
 ```
 
 - `evidence/test-results.txt`：**61 个离线用例全部通过**（0 失败 / 0 错误）。覆盖：
@@ -423,6 +425,7 @@ py -3 evidence\live_agy_dispatch.py
 - `evidence/test-comment-dry-run.json`：可指定测试 PR 的试发命令输出（dry-run，`sent: false`）。
 - `evidence/real-cli-trial.json`：两个官方 CLI 的真实试单记录（版本、参数、退出码、脱敏输出、空目录前后清单）。
 - `evidence/live-agy-dispatch.json`：**工具链路级**真实 agy 试单（第六轮复跑）——dotq 自己组装 `agy --output-format json --mode plan --effort low --print=<prompt-omitted>` 调用真实 `agy 1.5.25`，结果 `succeeded`、退出码 0，任务与回执 `requested_effort=low` / `confirmed_effort=low` / `effort_status=native_supported`；同一脚本再用 `--effort minimal` 得到「不支持」、`confirmed_effort=null`、**CLI 未被调用**。两单 worktree 文件清单前后一致、提示词已脱敏、通知按 `adapter=null` 停在 `pending`。
+- `evidence/effort-low-receipt-sample.json`：真实 `agy --effort low` 单的**完整回执样例**（本机临时目录已脱敏成 `<TEMP_DIR>`）。含 `submit`（`requested_effort=low` / `confirmed_effort=null`）、`worker` 收口后的 18 字段本地回执（`confirmed_effort=low`、`effort_status=native_supported`、`effort_note` 写明确认依据）、人读 `status`、`status --json` 的三阶段与 `pending` 通知记录、以及**仅预览未发送**的 PR 评论体。由 `evidence/effort_low_receipt.py` 生成：默认真实复跑一单，`--from-raw` 可把已有原始输出转成样例而保留原 `event_id` / 时间戳。
 
 ### 真实试单结论（如实记录，未补造）
 

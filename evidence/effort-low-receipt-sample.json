@@ -1,0 +1,232 @@
+{
+  "trial": "real agy dispatch with --effort low (full receipt)",
+  "performed_at_local": "2026-12-06 01:21:21+0800",
+  "safety": {
+    "mode": "--mode plan 只规划不落盘",
+    "worktree": "全新临时 Git worktree，未读任何项目目录",
+    "notify": "adapter=null，未发任何外部通知/评论",
+    "permissions": "无 -y / --dangerously-skip-permissions",
+    "repo_files_modified": false
+  },
+  "duration_sec": 22.38,
+  "submit": {
+    "rc": 0,
+    "json": {
+      "task_id": "EFFORT-LOW-DEMO",
+      "state": "queued",
+      "worktree_key": "<TEMP_DIR>\\wt",
+      "start_head": "2a038e0f4fbeaab7b3461c2e1eef990158a1a62c",
+      "model": null,
+      "fallback_model": null,
+      "requested_effort": "low",
+      "confirmed_effort": null,
+      "effort_status": "native_supported",
+      "effort_label": "支持（CLI 原生参数）",
+      "effort_note": "档位清单来自 CLI --help；将用原生参数 --effort low 传入，执行后再确认",
+      "effort": null,
+      "will_execute_cli": true
+    }
+  },
+  "worker": {
+    "rc": 0,
+    "json": {
+      "recovered": [],
+      "claimed": [
+        "EFFORT-LOW-DEMO"
+      ],
+      "results": [
+        {
+          "schema_version": 1,
+          "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+          "task_id": "EFFORT-LOW-DEMO",
+          "executor": "agy",
+          "branch": "feat/live-smoke",
+          "commit_sha": null,
+          "new_commits": 0,
+          "result": "succeeded",
+          "ended_at": "2026-12-06T01:21:21+08:00",
+          "reason": "cli_completed",
+          "model": null,
+          "suggested_model": null,
+          "requested_effort": "low",
+          "confirmed_effort": "low",
+          "effort_status": "native_supported",
+          "effort_label": "支持（CLI 原生参数）",
+          "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+          "effort": "low"
+        }
+      ]
+    }
+  },
+  "human_status": {
+    "rc": 0,
+    "text": "任务 EFFORT-LOW-DEMO：succeeded\n  结果=succeeded  提交=None  原因=cli_completed\n  执行完成=2026-12-06T01:21:21+08:00  通知发送成功=None  Dot 已收到=None\n  思考等级：请求=low  实际确认=low  状态=支持（CLI 原生参数）\n  依据：CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型"
+  },
+  "status_json": {
+    "schema_version": 1,
+    "task": {
+      "id": "EFFORT-LOW-DEMO",
+      "executor": "agy",
+      "repo": "<TEMP_DIR>\\repo",
+      "branch": "feat/live-smoke",
+      "base_sha": "2a038e0f4fbeaab7b3461c2e1eef990158a1a62c",
+      "worktree": "<TEMP_DIR>\\wt",
+      "timeout_sec": 120.0,
+      "state": "succeeded",
+      "created_at": "2026-12-06T01:21:11+08:00",
+      "started_at": "2026-12-06T01:21:11+08:00",
+      "ended_at": "2026-12-06T01:21:21+08:00",
+      "result": "succeeded",
+      "reason": "cli_completed",
+      "commit_sha": null,
+      "new_commits": 0,
+      "cli_exit_code": 0,
+      "cli_version": "1.5.25",
+      "attempt": 1,
+      "receipt_event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+      "model": null,
+      "fallback_model": null,
+      "parent_task_id": null,
+      "suggested_model": null,
+      "effort": "low",
+      "requested_effort": "low",
+      "confirmed_effort": "low",
+      "effort_status": "native_supported",
+      "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+      "effort_label": "支持（CLI 原生参数）"
+    },
+    "receipt": {
+      "branch": "feat/live-smoke",
+      "commit_sha": null,
+      "confirmed_effort": "low",
+      "effort": "low",
+      "effort_label": "支持（CLI 原生参数）",
+      "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+      "effort_status": "native_supported",
+      "ended_at": "2026-12-06T01:21:21+08:00",
+      "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+      "executor": "agy",
+      "model": null,
+      "new_commits": 0,
+      "reason": "cli_completed",
+      "requested_effort": "low",
+      "result": "succeeded",
+      "schema_version": 1,
+      "suggested_model": null,
+      "task_id": "EFFORT-LOW-DEMO"
+    },
+    "notification": {
+      "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+      "task_id": "EFFORT-LOW-DEMO",
+      "state": "pending",
+      "adapter": "null",
+      "endpoint": "local_pending_queue",
+      "github_comment_id": null,
+      "github_comment_url": null,
+      "github_sender": null,
+      "attempts": 1,
+      "last_error": null,
+      "created_at": "2026-12-06T01:21:21+08:00",
+      "sent_at": null,
+      "dot_acked_at": null,
+      "dot_ack_source": null,
+      "payload": {
+        "branch": "feat/live-smoke",
+        "commit_sha": null,
+        "confirmed_effort": "low",
+        "effort": "low",
+        "effort_label": "支持（CLI 原生参数）",
+        "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+        "effort_status": "native_supported",
+        "ended_at": "2026-12-06T01:21:21+08:00",
+        "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+        "executor": "agy",
+        "model": null,
+        "new_commits": 0,
+        "reason": "cli_completed",
+        "requested_effort": "low",
+        "result": "succeeded",
+        "schema_version": 1,
+        "suggested_model": null,
+        "task_id": "EFFORT-LOW-DEMO"
+      }
+    },
+    "stages": {
+      "local_receipt_saved_at": "2026-12-06T01:21:21+08:00",
+      "execution_finished_at": "2026-12-06T01:21:21+08:00",
+      "notify_sent_at": null,
+      "github_comment_accepted_at": null,
+      "dot_acked_at": null
+    },
+    "stage_labels": {
+      "local_receipt_saved_at": "本地回执已保存",
+      "notify_sent_at": "通知发送成功",
+      "dot_acked_at": "Dot 已收到（需显式确认，不能由前两项冒充）"
+    },
+    "events": [
+      {
+        "kind": "execution_finished",
+        "at": "2026-12-06T01:21:21+08:00",
+        "detail": "succeeded"
+      },
+      {
+        "kind": "notify_skipped",
+        "at": "2026-12-06T01:21:21+08:00",
+        "detail": "no_confirmed_dot_channel"
+      }
+    ]
+  },
+  "receipt": {
+    "branch": "feat/live-smoke",
+    "commit_sha": null,
+    "confirmed_effort": "low",
+    "effort": "low",
+    "effort_label": "支持（CLI 原生参数）",
+    "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+    "effort_status": "native_supported",
+    "ended_at": "2026-12-06T01:21:21+08:00",
+    "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+    "executor": "agy",
+    "model": null,
+    "new_commits": 0,
+    "reason": "cli_completed",
+    "requested_effort": "low",
+    "result": "succeeded",
+    "schema_version": 1,
+    "suggested_model": null,
+    "task_id": "EFFORT-LOW-DEMO"
+  },
+  "receipt_on_disk_same_as_status": true,
+  "pr_comment_preview_NOT_SENT": {
+    "body": "[DOT-JOB-RESULT v1]\n{\"branch\":\"feat/live-smoke\",\"commit_sha\":null,\"confirmed_effort\":\"low\",\"effort\":\"low\",\"effort_label\":\"支持（CLI 原生参数）\",\"effort_note\":\"CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型\",\"effort_status\":\"native_supported\",\"ended_at\":\"2026-12-06T01:21:21+08:00\",\"event_id\":\"4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78\",\"executor\":\"agy\",\"job_id\":\"EFFORT-LOW-DEMO\",\"model\":null,\"reason\":\"cli_completed\",\"requested_effort\":\"low\",\"schema_version\":1,\"status\":\"succeeded\",\"suggested_model\":null}",
+    "machine": {
+      "schema_version": 1,
+      "event_id": "4ce910c9-ce6f-52c4-9bc6-5d1eab22ea78",
+      "job_id": "EFFORT-LOW-DEMO",
+      "executor": "agy",
+      "status": "succeeded",
+      "branch": "feat/live-smoke",
+      "commit_sha": null,
+      "ended_at": "2026-12-06T01:21:21+08:00",
+      "reason": "cli_completed",
+      "model": null,
+      "suggested_model": null,
+      "requested_effort": "low",
+      "confirmed_effort": "low",
+      "effort_status": "native_supported",
+      "effort_label": "支持（CLI 原生参数）",
+      "effort_note": "CLI 未回显档位；依据 CLI --help 原生清单 + 参数未被拒绝确认；未改提示词、未换模型",
+      "effort": "low"
+    }
+  },
+  "worktree_files_before": [
+    "README.md"
+  ],
+  "worktree_files_after": [
+    "README.md"
+  ],
+  "worktree_unchanged": true,
+  "receipt_file_relative": "state/receipts/EFFORT-LOW-DEMO.json",
+  "generated_by": "evidence/effort_low_receipt.py",
+  "note": "本机真实 agy 运行结果；本机临时目录已替换为 <TEMP_DIR>；PR 评论体仅为离线预览，未发送；通知停在 pending，Dot 已收到为空。"
+}
