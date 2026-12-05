@@ -431,7 +431,7 @@ py -3 evidence\live_agy_dispatch.py
 
 未接通前，工具保持 `adapter: null` 或空 `owner/repo/pr_number`，只维护本地待发送队列，Dot 用 `status --json` 定时读取即可。
 
-只读核实 `GET /search/issues?q=is:pr is:open author:CoderJackie` 只找到 2 个 2015/2016 年的公开仓库 PR，**没有可用的私有测试 PR**。工具不会自行创建仓库或 PR；必须明确指定一个私有测试 PR（`owner/repo` + 编号）并给出授权，才会真发一条模拟回执。
+只读核实 `GET /search/issues?q=is:pr is:open author:CoderJackie` 只找到 2 个 2015/2016 年的公开仓库 PR，**没有可用的私有测试 PR**。已按明确授权创建私有仓库 `CoderJackie/dot-dispatch-cli` 存放工具本身，但**这不是通知目标**：派单工具运行时不会自行创建仓库或 PR，也不会默认把回执发到任何仓库。必须明确指定一个私有测试 PR（`owner/repo` + 编号）并给出授权，才会真发一条模拟回执。
 
 ## 已知限制
 
