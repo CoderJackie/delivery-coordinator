@@ -327,6 +327,7 @@ class GithubPrCommentAdapter(BaseAdapter):
             "model": _clean_public(payload["model"]) if payload.get("model") else None,
             "suggested_model": (_clean_public(payload["suggested_model"])
                                 if payload.get("suggested_model") else None),
+            "effort": _clean_public(payload["effort"]) if payload.get("effort") else None,
         }
         if payload.get("test"):
             machine["test"] = True

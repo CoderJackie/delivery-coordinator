@@ -47,6 +47,7 @@ PUBLIC_TASK_FIELDS = (
     "state", "created_at", "started_at", "ended_at", "result", "reason",
     "commit_sha", "new_commits", "cli_exit_code", "cli_version", "attempt",
     "receipt_event_id", "model", "fallback_model", "parent_task_id", "suggested_model",
+    "effort",
 )
 
 
@@ -80,6 +81,25 @@ class Core:
                     (v, ", ".join(sorted(allowed))[:400])
                 )
 
+    def _validate_effort(self, executor: str, value: str | None) -> None:
+        """按执行器声明的档位校验；清单拿不到就放行，绝不臆造可用档位。"""
+        if not value:
+            return
+        spec = self.cfg["executors"][executor]
+        allowed = [str(x).strip().lower() for x in (spec.get("supported_efforts") or [])]
+        if not allowed:
+            allowed = [str(x).strip().lower() for x in
+                       (self._probe(executor).get("available_efforts") or [])]
+        if not allowed:
+            return
+        if str(value).strip().lower() not in allowed:
+            raise ValueError(
+                "思考等级 %s 不在执行器 %s 支持的档位里；可用：%s" %
+                (value, executor, ", ".join(allowed))
+            )
+        if not spec.get("effort_flag", "--effort"):
+            raise ValueError("执行器 %s 未声明 effort_flag，无法传思考等级" % executor)
+
     def submit(self, p: dict) -> dict:
         task_id = str(p.get("task_id") or short_id("task-"))
         for key in ("executor", "repo", "branch", "base_sha", "worktree", "spec"):
@@ -92,7 +112,14 @@ class Core:
             raise ValueError("任务说明不能为空")
         model = str(p["model"]).strip() if p.get("model") else None
         fallback_model = str(p["fallback_model"]).strip() if p.get("fallback_model") else None
+        # 记录「最终生效」的思考等级（按单 > 执行器配置默认），
+        # 否则配置默认档位会漏出回执，Dot 看不出这单实际用了哪档。
+        effort = str(p["effort"]).strip().lower() if p.get("effort") else None
+        if effort is None:
+            default_effort = self.cfg["executors"][p["executor"]].get("effort")
+            effort = str(default_effort).strip().lower() if default_effort else None
         self._validate_model(p["executor"], model, fallback_model)
+        self._validate_effort(p["executor"], effort)
         repo = str(Path(str(p["repo"])).expanduser().resolve())
         worktree = str(Path(str(p["worktree"])).expanduser().resolve())
         gt = float(self.cfg["limits"]["git_timeout_sec"])
@@ -115,13 +142,13 @@ class Core:
                     """INSERT INTO tasks
                     (id, executor, repo, branch, base_sha, worktree, worktree_key,
                      spec, delivery_json, timeout_sec, state, created_at, attempt,
-                     model, fallback_model, parent_task_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)""",
+                     model, fallback_model, parent_task_id, effort)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
                     (
                         task_id, p["executor"], repo, str(p["branch"]), str(p["base_sha"]),
                         worktree, normalize_key(worktree), spec, dumps(delivery),
                         timeout, "queued", ts, model, fallback_model,
-                        p.get("parent_task_id"),
+                        p.get("parent_task_id"), effort,
                     ),
                 )
             except Exception as e:
@@ -130,7 +157,7 @@ class Core:
                 raise
         return {"task_id": task_id, "state": "queued", "worktree_key": normalize_key(worktree),
                 "start_head": info["head"], "model": model,
-                "fallback_model": fallback_model}
+                "fallback_model": fallback_model, "effort": effort}
 
     # ------------------------------------------------------------------- claim
     def _cleanup_orphan_locks(self, con) -> None:
@@ -215,6 +242,7 @@ class Core:
                 "reason": short_reason(reason),
                 "model": t["model"] or None,
                 "suggested_model": suggested_model or t["suggested_model"] or None,
+                "effort": t["effort"] or None,
             }
             con.execute(
                 """INSERT OR IGNORE INTO receipts
@@ -413,6 +441,7 @@ class Core:
             argv, via_stdin = executors.build_argv(
                 self.cfg, executor, prompt,
                 model=task.get("model"), fallback_model=task.get("fallback_model"),
+                effort=task.get("effort"),
             )
         except Exception as e:
             return self.finalize(task_id, "failed", "argv_rejected:" + short_reason(str(e), 100),
@@ -686,6 +715,7 @@ class Core:
             "reason": "simulated_test_receipt_no_cli_executed",
             "model": None,
             "suggested_model": None,
+            "effort": None,
             "test": True,
         }
         body, machine = ad.build_comment(payload)
@@ -765,10 +795,14 @@ class Core:
                 "available": bool(p.get("available")),
                 "supports_fallback_model": bool(p.get("supports_fallback_model")),
                 "available_models": list(p.get("available_models") or []),
+                "available_efforts": list(p.get("available_efforts") or []),
+                "supported_efforts": list(self.cfg["executors"][name].get("supported_efforts") or []),
+                "effort_flag": self.cfg["executors"][name].get("effort_flag", "--effort"),
+                "effort_flag_supported": bool(p.get("effort_flag_supported")),
                 "quota": quota,
                 "low_quota_groups": [q["group"] for q in quota
                                      if q["remaining_pct"] <= threshold],
-                "note": "只读探测；清单拿不到时为空，工具不会臆造模型 ID",
+                "note": "只读探测；模型/思考档位清单拿不到时为空，工具不会臆造",
             }
         return {"executors": out, "quota_low_threshold_pct": threshold,
                 "policy": bool(self.cfg["models"].get("auto_switch_on_model_quota")),
@@ -776,6 +810,7 @@ class Core:
 
     def switch_model(self, task_id: str, model: str, *, authorized_by: str,
                      fallback_model: str | None = None,
+                     effort: str | None = None,
                      new_task_id: str | None = None) -> dict:
         """模型限量中断后，经显式授权创建一条换模型的关联新单。
 
@@ -792,6 +827,11 @@ class Core:
         mid = str(model).strip() if model else ""
         if not mid:
             raise ValueError("缺少 --model")
+        # 不给 --effort 时继承原单；给空串以外的值才覆盖并校验。
+        new_effort = (str(effort).strip().lower() if effort is not None
+                      else (t["effort"] or None))
+        if effort is not None:
+            self._validate_effort(t["executor"], new_effort)
         new_id = str(new_task_id or (task_id + "--m" + short_id("")[:6]))
         root = t.get("parent_task_id") or t["id"]
         ts = now()
@@ -801,11 +841,11 @@ class Core:
                     """INSERT INTO tasks
                     (id, executor, repo, branch, base_sha, worktree, worktree_key,
                      spec, delivery_json, timeout_sec, state, created_at, attempt,
-                     model, fallback_model, parent_task_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)""",
+                     model, fallback_model, parent_task_id, effort)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
                     (new_id, t["executor"], t["repo"], t["branch"], t["base_sha"],
                      t["worktree"], t["worktree_key"], t["spec"], t["delivery_json"],
-                     t["timeout_sec"], "queued", ts, mid, fallback_model, root),
+                     t["timeout_sec"], "queued", ts, mid, fallback_model, root, new_effort),
                 )
             except Exception as e:
                 if "UNIQUE" in str(e).upper():
@@ -814,10 +854,11 @@ class Core:
             con.execute(
                 "INSERT OR IGNORE INTO events(event_id, task_id, kind, created_at, detail) VALUES (?,?,?,?,?)",
                 (short_id("model-switch-"), new_id, "model_switched", ts,
-                 short_reason("parent=%s model=%s by=%s" % (task_id, mid, authorized_by), 160)),
+                 short_reason("parent=%s model=%s effort=%s by=%s" %
+                              (task_id, mid, new_effort or "-", authorized_by), 160)),
             )
         return {"task_id": new_id, "parent_task_id": root, "state": "queued",
-                "model": mid, "executor": t["executor"],
+                "model": mid, "effort": new_effort, "executor": t["executor"],
                 "authorized_by": str(authorized_by).strip(),
                 "note": "新任务只入队，不自动执行；原任务状态/回执/通知保持不变"}
 

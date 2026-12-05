@@ -3,6 +3,7 @@
 
 - 只在一个全新的临时 Git 仓库/worktree 中进行，不读任何项目目录。
 - --mode plan（只规划不落盘）+ 无害提示词；前后核对 worktree 文件清单。
+- 按单 --effort low，验证一等公民思考等级在工具→真实 CLI 的完整链路上生效。
 - notify.adapter=null，不发送任何外部通知。
 - 复跑：DOTQ_EXTRA_PATH="D:\\AI\\agy-cli" py -3 evidence\\live_agy_dispatch.py
 """
@@ -81,7 +82,7 @@ def main() -> int:
     rc1 = cli_main(base + ["submit", "--task-id", "LIVE-AGY-1", "--executor", "agy",
                        "--repo", str(repo), "--branch", "feat/live-smoke",
                        "--base-sha", sha, "--worktree", str(wt), "--spec", spec,
-                       "--timeout", "120", "--json"])
+                       "--timeout", "120", "--effort", "low", "--json"])
     rc2 = cli_main(base + ["worker", "--once", "--quiet", "--json"])
     after = files(wt)
     from dotq.config import load_config
@@ -97,6 +98,7 @@ def main() -> int:
         "extra_path_used": _extra or None,
         "executor": "agy",
         "prompt_via": "attached",
+        "requested_effort": "low",
         "safety": "--mode plan 只规划不落盘；全新临时 Git worktree；notify.adapter=null 不外发；无 -y/--dangerously-skip-permissions",
         "project_dirs_read": False,
         "project_files_modified": False,
@@ -104,6 +106,9 @@ def main() -> int:
         "worker_rc": rc2,
         "duration_sec": round(time.time() - t0, 2),
         "task_state": st["task"]["state"],
+        "task_effort": st["task"]["effort"],
+        "receipt_effort": (st["receipt"] or {}).get("effort"),
+        "effort_in_log": "--effort low" in log_head,
         "cli_exit_code": st["task"]["cli_exit_code"],
         "cli_version": st["task"]["cli_version"],
         "reason": st["task"]["reason"],

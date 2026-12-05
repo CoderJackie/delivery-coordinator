@@ -25,6 +25,7 @@ USAGE = """Usage: fake-cli [options] [prompt]
   --no-session-persistence
   --model <model>          Model ID. Supported: (fake-model-a, fake-model-b, fake-model-c)
   --fallback-model <model> Fallback model for this session
+  --effort <level>         Reasoning effort (low, medium, high, xhigh, max)
   --version                Show version
   --help                   Show help
 """

@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model", help="按单指定模型 ID（覆盖执行器配置）")
     s.add_argument("--fallback-model",
                    help="过载时由 CLI 在同一次执行内切换到的备用模型（仅支持的 CLI，不是工具重跑）")
+    s.add_argument("--effort", help="按单指定思考等级（如 low/medium/high/xhigh/max；codebuddy 另有 minimal）")
     s.add_argument("--timeout", type=float, help="超时秒数（默认取配置）")
     s.add_argument("--create-worktree", action="store_true", help="worktree 不存在时显式创建（默认不创建）")
     s.add_argument("--json", action="store_true")
@@ -96,6 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     sm.add_argument("--task-id", required=True)
     sm.add_argument("--model", required=True, help="要切换到的模型 ID")
     sm.add_argument("--fallback-model", help="可选：给新单配置 CLI 内置备用模型")
+    sm.add_argument("--effort", help="可选：覆盖新单思考等级；不填则继承原单")
     sm.add_argument("--new-task-id", help="新任务 ID；不填自动生成")
     sm.add_argument("--authorized-by", required=True,
                     help="授权人/授权说明（重新执行代码任务必须明确授权）")
@@ -147,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
                 "worktree": args.worktree, "spec": spec, "delivery": delivery,
                 "timeout_sec": args.timeout, "create_worktree": args.create_worktree,
                 "model": args.model, "fallback_model": args.fallback_model,
+                "effort": args.effort,
             })
             out(res, args.json, "已派单：%s  state=queued" % res["task_id"])
 
@@ -228,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "switch-model":
             res = core.switch_model(
                 args.task_id, args.model, authorized_by=args.authorized_by,
-                fallback_model=args.fallback_model, new_task_id=args.new_task_id,
+                fallback_model=args.fallback_model, effort=args.effort,
+                new_task_id=args.new_task_id,
             )
             out(res, args.json, "已创建换模型新单：%s（父任务 %s，state=queued，未自动执行）" %
                 (res["task_id"], res["parent_task_id"]))
@@ -242,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
                     print("%-12s 可用=%s  CLI 内置备用模型=%s  模型数=%d" %
                           (name, m["available"], m["supports_fallback_model"],
                            len(m["available_models"])))
+                    efforts = m.get("available_efforts") or m.get("supported_efforts") or []
+                    print("   思考等级 %s：%s" %
+                          (m.get("effort_flag"), ", ".join(efforts) or "-"))
                     for mid in m["available_models"][:20]:
                         print("   ", mid)
                     for q in m["quota"]:
@@ -280,6 +287,9 @@ def main(argv: list[str] | None = None) -> int:
                         print("模型 %-10s 清单=%s  CLI 内置备用=%s" %
                               (name, ",".join(m["available_models"][:8]) or "-",
                                m["supports_fallback_model"]))
+                        efforts = m.get("available_efforts") or m.get("supported_efforts") or []
+                        print("       思考等级 %s：%s" %
+                              (m.get("effort_flag"), ", ".join(efforts) or "-"))
         return 0
     except (ValueError, OSError, RuntimeError) as e:
         print("错误：%s" % short_reason(str(e), 300), file=sys.stderr)

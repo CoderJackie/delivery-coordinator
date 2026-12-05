@@ -31,6 +31,10 @@ DEFAULT_CONFIG: dict = {
             "supports_fallback_model": True,
             "models_command": [],      # 模型 ID 从 --help 的 --model 行解析
             "quota_command": [],
+            # 思考等级：codebuddy --help 列出 6 档（含 minimal）
+            "effort": None,
+            "effort_flag": "--effort",
+            "supported_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
         },
         "agy": {
             "command": "agy",
@@ -51,6 +55,10 @@ DEFAULT_CONFIG: dict = {
             "supports_fallback_model": False,
             "models_command": ["models"], # agy models：列出当前账号可用模型
             "quota_command": ["usage"],   # agy usage：按模型族给出剩余额度
+            # agy 1.5.25 --help 只有 5 档，没有 minimal；按单传 minimal 会被拒绝。
+            "effort": None,
+            "effort_flag": "--effort",
+            "supported_efforts": ["low", "medium", "high", "xhigh", "max"],
         },
     },
     "models": {
@@ -242,6 +250,13 @@ def load_config(path: str | None = None, state_dir: str | None = None) -> dict:
             raise ConfigError(
                 "执行器 %s 的 prompt_via 必须是 argv / stdin / attached 之一" % name
             )
+        se = spec.get("supported_efforts")
+        if se is not None:
+            if not isinstance(se, list) or not all(
+                isinstance(x, str) and x.strip() for x in se
+            ):
+                raise ConfigError("执行器 %s 的 supported_efforts 必须是字符串列表" % name)
+            spec["supported_efforts"] = [str(x).strip().lower() for x in se]
         assert_safe_argv(
             [spec["command"]] + list(spec.get("base_args", [])) + list(spec.get("extra_args", []))
         )

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     model           TEXT,
     fallback_model  TEXT,
     parent_task_id  TEXT,
-    suggested_model TEXT
+    suggested_model TEXT,
+    effort          TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state, created_at);
 CREATE TABLE IF NOT EXISTS worktree_locks (
@@ -134,6 +135,7 @@ class Store:
             for name, decl in (
                 ("model", "TEXT"), ("fallback_model", "TEXT"),
                 ("parent_task_id", "TEXT"), ("suggested_model", "TEXT"),
+                ("effort", "TEXT"),
             ):
                 if name not in tcols:
                     con.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (name, decl))

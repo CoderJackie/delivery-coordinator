@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-06T00:00:31+08:00",
-  "purpose": "只读核实两个 CLI 的模型清单与剩余额度；未调用任何模型、未发评论、未输出 Token",
+  "generated_at": "2026-12-06T00:42:46+08:00",
+  "purpose": "只读核实两个 CLI 的模型清单、思考等级档位与剩余额度；未调用任何模型、未发评论、未输出 Token",
   "executors": {
     "agy": {
       "version": "1.5.25",
@@ -28,11 +28,27 @@
         "claude-sonnet-5-5-medium",
         "claude-sonnet-5-5-high"
       ],
+      "available_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_flag": "--effort",
+      "effort_flag_supported": true,
       "quota": [
         {
           "group": "Gemini Models",
           "window": "Weekly Limit Remaining",
-          "remaining_pct": 4.0,
+          "remaining_pct": 5.0,
           "resets_at": "2026-12-08T10:03:41Z"
         },
         {
@@ -81,10 +97,28 @@
         "kimi-k2.6",
         "deepseek-v4-pro"
       ],
+      "available_efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supported_efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "effort_flag": "--effort",
+      "effort_flag_supported": true,
       "quota": [],
       "low_quota_groups": []
     }
   },
   "auto_switch_policy": false,
-  "note": "CLI 清单为空时工具不校验模型 ID，也不臆造"
+  "note": "档位清单拿不到时为空则不做校验，工具不臆造；提交按执行器 supported_efforts 校验"
 }

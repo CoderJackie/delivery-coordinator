@@ -105,6 +105,27 @@ def _parse_help_models(help_text: str) -> list[str]:
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{1,60}", x)]
 
 
+def _parse_help_efforts(help_text: str) -> list[str]:
+    """从 --effort 帮助行的括号清单里抽取档位。
+
+    两种真实形态：
+      codebuddy: `--effort <level>  Reasoning effort level (minimal, low, ... max)`
+      agy:      `--effort          Reasoning effort ... (low|medium|high|xhigh|max)`
+    解析不到就返回空列表，绝不臆造档位。
+    """
+    for line in (help_text or "").splitlines():
+        if "--effort" not in line:
+            continue
+        m = re.search(r"\(([^)]+)\)", line)
+        if not m:
+            continue
+        vals = [x.strip().lower() for x in re.split(r"[,|/]", m.group(1))]
+        out = [v for v in vals if re.fullmatch(r"[a-z][a-z0-9_-]{0,20}", v)]
+        if out:
+            return out
+    return []
+
+
 def parse_quota(text: str) -> list[dict]:
     """解析 agy usage 的制表符输出：族 / 窗口 / 剩余百分比 / 重置时间。"""
     out: list[dict] = []
@@ -153,6 +174,7 @@ def probe(cfg: dict, executor: str, with_models: bool = False) -> dict:
         "available": bool(resolved),
         "login_state": "unknown_not_probed_by_design",
         "available_models": [],
+        "available_efforts": [],
         "quota": [],
     }
     if not resolved:
@@ -186,6 +208,9 @@ def probe(cfg: dict, executor: str, with_models: bool = False) -> dict:
         info["print_flag_supported"] and info["output_format_supported"]
     )
     info["available_models"] = _parse_help_models(help_text)
+    eff_flag = str(spec.get("effort_flag") or "--effort")
+    info["available_efforts"] = _parse_help_efforts(help_text)
+    info["effort_flag_supported"] = eff_flag in help_text
     fb_flag = str(spec.get("fallback_model_flag") or "")
     info["supports_fallback_model"] = bool(
         spec.get("supports_fallback_model") and fb_flag and fb_flag in help_text
@@ -212,25 +237,54 @@ def probe(cfg: dict, executor: str, with_models: bool = False) -> dict:
     return info
 
 
+def _strip_effort(extra: list[str], flag: str) -> list[str]:
+    """去掉 extra_args 里旧式手写的 --effort，避免与一等公民参数重复注入。"""
+    out: list[str] = []
+    i = 0
+    while i < len(extra):
+        a = str(extra[i])
+        if a == flag:
+            i += 1
+            if i < len(extra) and not str(extra[i]).startswith("-"):
+                i += 1  # 跳过它紧跟的取值
+            continue
+        if a.startswith(flag + "="):
+            i += 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
 def build_argv(cfg: dict, executor: str, prompt: str,
                model: str | None = None,
-               fallback_model: str | None = None) -> tuple[list[str], bool]:
+               fallback_model: str | None = None,
+               effort: str | None = None) -> tuple[list[str], bool]:
     """构造非交互命令。
 
-    按单 model / fallback_model 覆盖执行器配置里的默认值。
+    按单 model / fallback_model / effort 覆盖执行器配置里的默认值。
     `--fallback-model` 只对声明了 supports_fallback_model 的执行器注入：
     切换发生在同一次 CLI 执行内部，不是工具重跑任务。
     """
     spec = cfg["executors"][executor]
     head: list[str] = [str(spec["command"])] + [str(x) for x in spec.get("base_args", [])]
     fmt: list[str] = [str(spec["output_format_flag"]), str(spec["output_format"])]
-    flags: list[str] = [str(x) for x in spec.get("extra_args", [])]
+    eff_flag_cfg = spec.get("effort_flag", "--effort")
+    eff_flag = str(eff_flag_cfg) if eff_flag_cfg else ""
+    flags: list[str] = _strip_effort(
+        [str(x) for x in spec.get("extra_args", [])], eff_flag or "--effort"
+    )
     chosen = model if model is not None else spec.get("model")
     if chosen:
         flags += [str(spec.get("model_flag") or "--model"), str(chosen)]
     fb = fallback_model if fallback_model is not None else spec.get("fallback_model")
     if fb and spec.get("supports_fallback_model") and spec.get("fallback_model_flag"):
         flags += [str(spec["fallback_model_flag"]), str(fb)]
+    chosen_effort = effort if effort is not None else spec.get("effort")
+    if chosen_effort:
+        if not eff_flag:
+            raise ConfigError("执行器 %s 未声明 effort_flag，无法传思考等级" % executor)
+        flags += [eff_flag, str(chosen_effort)]
     via = spec.get("prompt_via", "argv")
     via_stdin = via == "stdin"
     if via == "attached":
